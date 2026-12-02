@@ -1,11 +1,12 @@
-# Add project specific ProGuard rules here.
-# Keep kotlinx.serialization annotations
+# ProGuard rules for NativeRPC Android SDK
 -keepattributes *Annotation*
 
-# Keep serializable classes
 -keep class com.nativerpc.core.** { *; }
 -keep class com.nativerpc.dsl.** { *; }
 -keep class com.nativerpc.connection.** { *; }
+-keep class com.nativerpc.webview.** { *; }
+-keep class com.nativerpc.generated.NativeRPCGeneratedServiceRegistry { *; }
+-keep @com.nativerpc.core.RPCServiceRegister class * { *; }
 
 # kotlinx.serialization
 -keepclassmembers class kotlinx.serialization.json.** {

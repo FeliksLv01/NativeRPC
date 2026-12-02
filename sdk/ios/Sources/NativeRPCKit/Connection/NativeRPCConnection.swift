@@ -155,11 +155,23 @@ open class NativeRPCConnection: @unchecked Sendable {
         handleReceivedData(data)
     }
     
+    /// Update the native host objects associated with this connection.
+    ///
+    /// This keeps the existing context, stub, and service instances alive
+    /// while making the current native container visible through context.
+    open func updateHost(
+        rootView: NativeView? = nil,
+        rootViewController: NativeViewController? = nil
+    ) {
+        context?.updateHost(rootView: rootView, rootViewController: rootViewController)
+    }
+
     // MARK: - Lifecycle
     
     /// Close the connection and clean up all resources.
     ///
     /// This destroys all service instances created for this connection.
+    @MainActor
     open func close() {
         guard isActive else { return }
         
@@ -176,11 +188,13 @@ open class NativeRPCConnection: @unchecked Sendable {
     // MARK: - App Lifecycle
     
     /// Notify all services that app entered foreground
+    @MainActor
     public func onAppForeground() {
         stub?.onAppForeground()
     }
     
     /// Notify all services that app entered background
+    @MainActor
     public func onAppBackground() {
         stub?.onAppBackground()
     }
@@ -290,6 +304,7 @@ public final class InMemoryConnectionPair {
     }
     
     /// Close both connections
+    @MainActor
     public func close() {
         client.close()
         server.close()

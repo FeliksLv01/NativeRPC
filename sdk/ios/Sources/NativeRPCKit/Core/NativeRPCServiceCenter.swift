@@ -102,7 +102,7 @@ public final class NativeRPCServiceCenter: @unchecked Sendable {
     
     // MARK: - Registration
     
-    /// Scans and registers all services marked with `@NativeRPCService`.
+    /// Scans and registers all services marked with `@RPCServiceRegister`.
     ///
     /// This method is idempotent - calling it multiple times has no effect
     /// after the first successful registration. Thread-safe via Swift's
@@ -238,6 +238,7 @@ public final class NativeRPCServiceCenter: @unchecked Sendable {
             registrations.removeAll()
         }
         interceptors.removeAll()
+        NativeRPCServiceAutoRegistrar.resetForTesting()
     }
     
     // MARK: - Interceptors

@@ -89,6 +89,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     ///   - webView: The WKWebView to bridge
     ///   - handlerName: The JavaScript message handler name (default: "nativeRPC")
     ///   - rootViewController: Optional root view controller for UI operations
+    @MainActor
     public init(
         webView: WKWebView,
         handlerName: String = "nativeRPC",
@@ -103,11 +104,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
             rootViewController: rootViewController
         )
         
-        // Attach to WebView on main actor
-        // We're already on main thread (WKWebView requires it), but need to satisfy Swift Concurrency
-        MainActor.assumeIsolated {
-            attach()
-        }
+        attach()
     }
     
     // MARK: - Attach/Detach
@@ -238,13 +235,10 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     // MARK: - Close (Override)
     
     /// Close the connection and detach from WebView.
+    @MainActor
     public override func close() {
         // Detach from WebView
-        if let webView = webView {
-            DispatchQueue.main.async { [weak webView, handlerName] in
-                webView?.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
-            }
-        }
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
         
         // Clear message handler
         messageHandler = nil
@@ -320,6 +314,8 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         result = result.replacingOccurrences(of: "\n", with: "\\n")
         result = result.replacingOccurrences(of: "\r", with: "\\r")
         result = result.replacingOccurrences(of: "\t", with: "\\t")
+        result = result.replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+        result = result.replacingOccurrences(of: "\u{2029}", with: "\\u2029")
         return result
     }
     
@@ -368,6 +364,7 @@ public extension WKWebView {
     /// - Parameters:
     ///   - handlerName: The JavaScript message handler name (default: "nativeRPC")
     /// - Returns: The connection (keep a strong reference to it)
+    @MainActor
     func createNativeRPCConnection(handlerName: String = "nativeRPC") -> WebViewNativeRPCConnection {
         return WebViewNativeRPCConnection(webView: self, handlerName: handlerName)
     }

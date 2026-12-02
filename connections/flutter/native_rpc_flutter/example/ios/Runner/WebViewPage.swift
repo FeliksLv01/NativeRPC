@@ -127,7 +127,10 @@ class WebViewPage: UIViewController {
     // MARK: - Cleanup
     
     deinit {
-        rpcConnection?.close()
+        let connection = rpcConnection
+        Task { @MainActor in
+            connection?.close()
+        }
         print("[WebViewPage] Closed and cleaned up")
     }
 }

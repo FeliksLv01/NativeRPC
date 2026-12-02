@@ -1,12 +1,11 @@
-# AGENTS
+# Examples (`examples/`)
 
-Example apps and schemas live here.
+- `examples/web-counter/` — React 18 + Vite 6 + TypeScript web application demonstrating `@nativerpc/web` inside iOS `WKWebView` and Android `WebView`
+- Flutter dual-platform example (including native WebView host pages, iOS `@RPCServiceRegister` macro, and Android KSP `@RPCServiceRegister` / `@RPCServiceRegistryRoot`): `connections/flutter/native_rpc_flutter/example/`
 
-## Contents
+## Running Web Counter
 
-- `counter_app/`: Full example using generator + Flutter + native services
-
-## Typical Workflow
-
-- Update schema and regenerate code.
-- Run the Flutter app from the example directory.
+```bash
+cd examples/web-counter
+pnpm dev
+```

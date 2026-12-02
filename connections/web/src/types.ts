@@ -55,7 +55,7 @@ export interface NativeRPCNotification {
 export interface NativeRPCSubscribeRequest {
   id: string;
   method: 'rpc.subscribe';
-  params: { event: string };
+  params: { event: string; [key: string]: unknown };
 }
 
 /**

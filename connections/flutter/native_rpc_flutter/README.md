@@ -1,168 +1,70 @@
 # native_rpc_flutter
 
-Flutter plugin for NativeRPC. This package provides:
-- Simple singleton API (`NativeRPC.call`, `NativeRPC.on`, `NativeRPC.stream`)
-- MethodChannel transport
+Flutter transport plugin for [NativeRPC](https://github.com/FeliksLv01/NativeRPC).
 
-## Protocol
+Provides a dedicated `BasicMessageChannel<String?>("native_rpc")` with explicit `reset`/`close` session handshake, ref-counted event streams, interactive `waitForUser` scoping, and dual-platform iOS (pure SwiftPM) & Android (`com.nativerpc`) adapters.
 
-NativeRPC uses a **simplified JSON-RPC 2.0** protocol:
+## Installation
 
-```json
-// Request
-{"id": "1", "method": "counter.increment", "params": {"step": 1}}
-
-// Response
-{"id": "1", "result": 42}
-
-// Error
-{"id": "1", "error": {"code": -32601, "message": "Method not found"}}
-
-// Notification (Event)
-{"method": "counter.countChanged", "params": {"count": 42}}
+```yaml
+dependencies:
+  native_rpc_flutter:
+    git:
+      url: https://github.com/FeliksLv01/NativeRPC.git
+      path: connections/flutter/native_rpc_flutter
 ```
 
-## Usage
+### iOS Setup (SwiftPM)
 
-### Simple API (Recommended)
-
-```dart
-import 'package:native_rpc_flutter/native_rpc_flutter.dart';
-
-// Initialize (optional, auto-initializes on first use)
-NativeRPC.init();
-
-// Call methods
-final value = await NativeRPC.call<int>('counter.increment');
-final sum = await NativeRPC.call<int>('math.add', {'a': 1, 'b': 2});
-
-// Listen to events (callback style)
-NativeRPC.on('counter.countChanged', (data) {
-  print('Count: ${data['count']}');
-});
-
-// Listen to events (stream style)
-NativeRPC.stream('counter.countChanged').listen((data) {
-  print('Count: ${data['count']}');
-});
-
-// Remove listener
-NativeRPC.off('counter.countChanged', myHandler);
-
-// Check connection
-final connected = await NativeRPC.ping();
-
-// Clean up
-NativeRPC.dispose();
-```
-
-## Error Handling
-
-```dart
-try {
-  final result = await NativeRPC.call<int>('counter.increment');
-} on NativeRPCException catch (e) {
-  print('Error ${e.code}: ${e.message}');
-  
-  if (e.code == NativeRPCErrorCode.methodNotFound) {
-    // Handle method not found
-  }
-}
-```
-
-## Error Codes
-
-| Code | Name | Description |
-|------|------|-------------|
-| -32700 | parseError | Invalid JSON |
-| -32600 | invalidRequest | Invalid request object |
-| -32601 | methodNotFound | Method doesn't exist |
-| -32602 | invalidParams | Invalid parameters |
-| -32603 | internalError | Internal error |
-| -32001 | serviceNotFound | Service doesn't exist |
-| -32002 | eventNotFound | Event doesn't exist |
-| -32003 | timeout | Request timed out |
-| -32004 | connectionError | Connection failed |
-
-## Native Side Setup
-
-### iOS (Swift)
+`native_rpc_flutter` ships `ios/native_rpc_flutter/Package.swift` which depends directly on `NativeRPCKit`. At app startup (e.g., `AppDelegate.swift`), scan `@RPCServiceRegister` services:
 
 ```swift
 import NativeRPCKit
 
-class CounterService: NativeRPCService {
-    override class var serviceName: String { "counter" }
-    
-    private var count = 0
-    
-    @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        // Note: Name is auto-set from serviceName class property
-        
-        Function("increment") { [weak self] () -> Int in
-            guard let self else { return 0 }
-            self.count += 1
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-        
-        Events("countChanged")
-    }
-}
-
-// In AppDelegate.swift
-NativeRPCServiceCenter.shared.register(CounterService.self)
+NativeRPCServiceCenter.shared.autoScan()
 ```
 
-### Android (Kotlin)
+### Android Setup (Gradle + KSP)
+
+In your host app's `android/settings.gradle.kts`, include `:nativerpc-sdk` (and `:nativerpc-processor` for KSP auto-registration):
 
 ```kotlin
-import com.itoken.team.nativerpc.core.*
-import com.itoken.team.nativerpc.dsl.serviceDefinition
-
-class CounterService(context: NativeRPCContext? = null) : NativeRPCService() {
-    companion object {
-        val Factory = object : NativeRPCServiceFactory<CounterService> {
-            override val serviceName = "counter"
-            override fun create(context: NativeRPCContext?) = CounterService(context)
-        }
-    }
-    
-    init { this.internalContext = context }
-    
-    private var count = 0
-    
-    override fun definition() = serviceDefinition {
-        // Note: Name is auto-set from Factory.serviceName
-        
-        Function0<Int>("increment") {
-            count++
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-        
-        Events("countChanged")
-    }
-}
-
-// In Application.onCreate() or MainActivity
-NativeRPCServiceCenter.register(CounterService.Factory)
+include(":nativerpc-sdk")
+project(":nativerpc-sdk").projectDir = file("path/to/NativeRPC/sdk/android")
+include(":nativerpc-processor")
+project(":nativerpc-processor").projectDir = file("path/to/NativeRPC/sdk/android/processor")
 ```
 
-## Package Structure
+In `MainActivity.kt`, annotate with `@RPCServiceRegistryRoot` and call:
 
+```kotlin
+NativeRPCGeneratedServiceRegistry.registerAll()
 ```
-native_rpc_flutter/
-├── lib/
-│   ├── native_rpc_flutter.dart      # Main exports
-│   └── src/
-│       ├── native_rpc.dart          # Simple singleton API
-│       ├── runtime/
-│       │   ├── native_rpc_connection.dart
-│       │   └── native_rpc_message.dart
-│       └── connection/
-│           └── method_channel_connection.dart
-├── ios/                              # iOS plugin glue
-└── android/                          # Android plugin glue
+
+## Usage
+
+```dart
+import 'package:native_rpc_flutter/native_rpc_flutter.dart';
+
+// Generated typed clients use NativeRPCClient.shared directly:
+final count = await NativeRPCClient.shared.call('counter.increment');
+
+// Or use the NativeRPC convenience facade:
+final next = await NativeRPC.call<int>('counter.increment');
+
+final sub = NativeRPCClient.shared.events('counter.countChanged').listen((payload) {
+  print('Event: $payload');
+});
+
+await sub.cancel();
+await NativeRPCClient.shared.dispose();
+```
+
+## Running Tests
+
+```bash
+export PUB_HOSTED_URL="https://pub.flutter-io.cn"
+flutter pub get
+flutter analyze
+flutter test
 ```

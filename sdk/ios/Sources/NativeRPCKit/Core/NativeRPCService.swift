@@ -19,6 +19,7 @@ import Foundation
 public protocol NativeRPCServiceProtocol: AnyObject {
     /// Build the service definition using DSL
     @ServiceDefinitionBuilder
+    @MainActor
     func definition() -> ServiceDefinitionContainer
 }
 
@@ -39,13 +40,8 @@ public protocol NativeRPCServiceProtocol: AnyObject {
 /// `[weak self]`.
 ///
 /// ```swift
+/// @RPCServiceRegister("myService")
 /// class MyService: NativeRPCService {
-///     override class var serviceName: String { "myService" }
-///     
-///     required init(context: NativeRPCContext) {
-///         super.init(context: context)
-///     }
-///     
 ///     @ServiceDefinitionBuilder
 ///     override func definition() -> ServiceDefinitionContainer {
 ///         Function("getUserId") { () -> String? in
@@ -92,7 +88,10 @@ open class NativeRPCService: NativeRPCServiceProtocol {
     
     /// Create a new service instance with the given context.
     ///
-    /// Subclasses MUST override this initializer and call `super.init(context:)`.
+    /// `@RPCServiceRegister` automatically generates the required subclass
+    /// initializer when a service does not declare one. Subclasses only need to
+    /// implement this initializer when they have custom initialization work, and
+    /// should call `super.init(context:)` in that case.
     ///
     /// - Parameter context: The connection context
     public required init(context: NativeRPCContext) {
@@ -107,6 +106,7 @@ open class NativeRPCService: NativeRPCServiceProtocol {
     /// not by this service instance. This means closures can safely capture `self`
     /// without `[weak self]` — there is no retain cycle.
     @ServiceDefinitionBuilder
+    @MainActor
     open func definition() -> ServiceDefinitionContainer {
         // Empty definition - subclasses should override
     }

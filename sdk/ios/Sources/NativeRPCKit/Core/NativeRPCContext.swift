@@ -152,6 +152,22 @@ public final class NativeRPCContext: @unchecked Sendable {
         }
     }
     
+    /// Update the native host objects associated with this context.
+    ///
+    /// Services keep the same context reference for the lifetime of a
+    /// connection, so updating these weak bindings lets preheated WebView
+    /// connections attach to their final container without recreating
+    /// the context, stub, or service instances.
+    public func updateHost(
+        rootView: NativeView? = nil,
+        rootViewController: NativeViewController? = nil
+    ) {
+        rwLock.withWriteLock {
+            self.rootView = rootView
+            self.rootViewController = rootViewController
+        }
+    }
+
     /// Retrieve a value from the context's shared storage
     ///
     /// - Parameter key: The key to look up

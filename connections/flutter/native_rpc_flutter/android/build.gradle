@@ -1,18 +1,16 @@
-group = "com.nativerpc.native_rpc"
-version = "1.0-SNAPSHOT"
+group = "com.nativerpc.flutter"
+version = "2.0.0"
 
 buildscript {
-    ext.kotlin_version = "2.1.0"
-    ext.serialization_version = "1.6.3"
+    ext.kotlin_version = "2.2.20"
     repositories {
         google()
         mavenCentral()
     }
 
     dependencies {
-        classpath("com.android.tools.build:gradle:8.9.1")
+        classpath("com.android.tools.build:gradle:8.11.1")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version")
-        classpath("org.jetbrains.kotlin:kotlin-serialization:$kotlin_version")
     }
 }
 
@@ -25,12 +23,10 @@ allprojects {
 
 apply plugin: "com.android.library"
 apply plugin: "kotlin-android"
-apply plugin: "kotlinx-serialization"
 
 android {
-    namespace = "com.nativerpc.native_rpc"
-
-    compileSdk = 36
+    namespace = "com.nativerpc.flutter"
+    compileSdk = 35
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -38,7 +34,7 @@ android {
     }
 
     kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11
+        jvmTarget = "11"
     }
 
     sourceSets {
@@ -47,30 +43,20 @@ android {
     }
 
     defaultConfig {
-        minSdk = 24
-    }
-
-    dependencies {
-        // NativeRPC SDK - depends on the SDK module which must be included
-        // by the host app's settings.gradle (see examples/flutter_counter/android/settings.gradle.kts)
-        implementation project(':nativerpc-sdk')
-        
-        implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:$serialization_version")
-        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
-        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
-        testImplementation("org.jetbrains.kotlin:kotlin-test")
-        testImplementation("org.mockito:mockito-core:5.0.0")
+        minSdk = 21
     }
 
     testOptions {
-        unitTests.all {
-            useJUnitPlatform()
+        unitTests.includeAndroidResources = true
+    }
 
-            testLogging {
-               events "passed", "skipped", "failed", "standardOut", "standardError"
-               outputs.upToDateWhen {false}
-               showStandardStreams = true
-            }
-        }
+    dependencies {
+        api project(":nativerpc-sdk")
+        implementation("androidx.activity:activity:1.9.3")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+        testImplementation("junit:junit:4.13.2")
+        testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+        testImplementation("org.robolectric:robolectric:4.12.2")
     }
 }

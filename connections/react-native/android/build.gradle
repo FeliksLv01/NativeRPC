@@ -1,0 +1,27 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+    id 'com.facebook.react'
+}
+
+react {
+    jsRootDir = file('../src')
+    libraryName = 'NativeRPCSpec'
+    codegenJavaPackageName = 'com.nativerpc.react'
+}
+
+android {
+    namespace 'com.nativerpc.react'
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig { minSdk rootProject.ext.minSdkVersion }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+    implementation project(':nativerpc-sdk')
+    implementation 'com.facebook.react:react-android'
+}

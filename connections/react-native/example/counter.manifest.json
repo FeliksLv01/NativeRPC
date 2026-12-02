@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "services": [
+    {
+      "name": "counter",
+      "typeName": "Counter",
+      "platforms": [
+        "ios",
+        "android"
+      ],
+      "methods": [
+        {
+          "synchronous": true,
+          "name": "getVersion",
+          "rpc": "counter.getVersion",
+          "platforms": [
+            "ios",
+            "android"
+          ],
+          "params": null,
+          "result": {
+            "kind": "string"
+          }
+        },
+        {
+          "name": "increment",
+          "rpc": "counter.increment",
+          "platforms": [
+            "ios",
+            "android"
+          ],
+          "params": null,
+          "result": {
+            "kind": "number"
+          }
+        },
+        {
+          "name": "getValue",
+          "rpc": "counter.getValue",
+          "platforms": [
+            "ios",
+            "android"
+          ],
+          "params": null,
+          "result": {
+            "kind": "number"
+          }
+        }
+      ],
+      "events": [
+        {
+          "name": "countChanged",
+          "rpc": "counter.countChanged",
+          "platforms": [
+            "ios",
+            "android"
+          ],
+          "payload": {
+            "$ref": "#/types/CountChanged"
+          }
+        }
+      ]
+    }
+  ],
+  "types": {
+    "CountChanged": {
+      "kind": "object",
+      "fields": [
+        {
+          "name": "count",
+          "required": true,
+          "platforms": [
+            "ios",
+            "android"
+          ],
+          "type": {
+            "kind": "number"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -11,57 +11,40 @@ import MachO
 private typealias ServiceMetatypeGetter = @convention(c) () -> UnsafeRawPointer
 
 /// Scans the Mach-O `__DATA_CONST,__nrpc_service` section to discover services
-/// registered with the `@NativeRPCService` macro.
+/// registered with the `@RPCServiceRegister` macro.
 ///
-/// - Note: Internal implementation detail. Use `NativeRPCServiceAutoRegistrar.registerAll()` instead.
+/// - Note: Internal implementation detail. Use `NativeRPCServiceCenter.shared.autoScan()` instead.
 enum NativeRPCServiceScanner {
     
-    /// Scans the main executable for registered service types.
-    /// - Returns: An array of service metatypes
+    /// Scans loaded Mach-O images for registered service types.
+    ///
+    /// Scanning all loaded 64-bit images ensures services declared in the main
+    /// executable, `.debug.dylib`, dynamic frameworks, SwiftPM dynamic libraries,
+    /// and XCTest bundles are all discovered reliably.
+    ///
+    /// - Returns: A deduplicated array of service metatypes
     static func scan() -> [Any.Type] {
-        var header: UnsafePointer<mach_header_64>?
+        var results: [Any.Type] = []
+        var seen = Set<ObjectIdentifier>()
         
-        #if DEBUG
-        // In debug builds, check for .debug.dylib first (for hot reload scenarios)
-        if let mainName = mainExecutableName() {
-            let debugName = mainName + ".debug.dylib"
-            if let debugHeader = findImageHeader(named: debugName) {
-                header = debugHeader
-            }
-        }
-        #endif
-        
-        if header == nil, let mainName = mainExecutableName() {
-            header = findImageHeader(named: mainName)
-        }
-        
-        guard let hdr = header else {
-            return []
-        }
-        
-        return readSection(header: hdr)
-    }
-    
-    // MARK: - Private
-    
-    private static func mainExecutableName() -> String? {
-        Bundle.main.executableURL?.lastPathComponent
-    }
-    
-    private static func findImageHeader(named executableName: String) -> UnsafePointer<mach_header_64>? {
-        let count = _dyld_image_count()
-        for idx in 0..<count {
-            if let namePtr = _dyld_get_image_name(idx) {
-                let name = String(cString: namePtr)
-                if name.hasSuffix("/" + executableName) || name == executableName {
-                    if let rawHeader = _dyld_get_image_header(idx) {
-                        return UnsafePointer<mach_header_64>(OpaquePointer(rawHeader))
-                    }
+        let imageCount = _dyld_image_count()
+        for idx in 0..<imageCount {
+            guard let rawHeader = _dyld_get_image_header(idx) else { continue }
+            let header = UnsafeRawPointer(rawHeader).assumingMemoryBound(to: mach_header_64.self)
+            guard header.pointee.magic == MH_MAGIC_64 else { continue }
+
+            for serviceType in readSection(header: header) {
+                let id = ObjectIdentifier(serviceType)
+                if seen.insert(id).inserted {
+                    results.append(serviceType)
                 }
             }
         }
-        return nil
+        
+        return results
     }
+    
+    // MARK: - Private
     
     private static func readSection(header: UnsafePointer<mach_header_64>) -> [Any.Type] {
         var size: UInt = 0

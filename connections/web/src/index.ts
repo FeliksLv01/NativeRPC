@@ -18,6 +18,7 @@ import {
 
 // Re-export utilities and types
 export {
+  WebViewBridgeConnection,
   isNativeRPCAvailable,
   getPlatform,
   waitForBridge,
@@ -32,6 +33,7 @@ export type {
   NativeRPCNotification,
   NativeRPCErrorObject,
   EventHandler,
+  NativeRPCConnection,
 } from './types';
 export { NativeRPCErrorCode } from './types';
 
@@ -43,6 +45,10 @@ export interface NativeRPCOptions {
   timeout?: number;
   /** Enable debug logging (default: false) */
   debug?: boolean;
+  /** Handler name for iOS WKWebView (default: 'nativeRPC') */
+  iosHandlerName?: string;
+  /** JavaScript interface name for Android WebView (default: 'NativeRPC') */
+  androidInterfaceName?: string;
 }
 
 /**
@@ -59,6 +65,8 @@ interface NativeRPCState {
   connection: WebViewBridgeConnection | null;
   timeout: number;
   debug: boolean;
+  iosHandlerName?: string;
+  androidInterfaceName?: string;
   disposed: boolean;
   pendingRequests: Map<
     string,
@@ -82,55 +90,44 @@ const state: NativeRPCState = {
   unsubscribeMessages: null,
 };
 
-/**
- * Log message if debug is enabled
- */
 function log(...args: unknown[]): void {
   if (state.debug) {
     console.log('[NativeRPC]', ...args);
   }
 }
 
-/**
- * Ensure connection is initialized
- */
 function ensureConnection(): WebViewBridgeConnection {
   if (state.disposed) {
     throw NativeRPCError.connectionError('NativeRPC has been disposed');
   }
-  
+
   if (!state.connection) {
-    state.connection = new WebViewBridgeConnection({ debug: state.debug });
+    state.connection = new WebViewBridgeConnection({
+      debug: state.debug,
+      iosHandlerName: state.iosHandlerName,
+      androidInterfaceName: state.androidInterfaceName,
+    });
     setupMessageHandler();
   }
-  
+
   return state.connection;
 }
 
-/**
- * Setup message handler for incoming messages
- */
 function setupMessageHandler(): void {
   if (!state.connection) return;
-  
+
   state.unsubscribeMessages = state.connection.onMessage((message) => {
     handleMessage(message);
   });
 }
 
-/**
- * Handle incoming message from native
- */
 function handleMessage(message: string): void {
   try {
     const json = JSON.parse(message);
 
-    // Check if this is a notification (no id) or response (has id)
     if (!('id' in json)) {
-      // It's a notification (event)
       handleNotification(json as NativeRPCNotification);
     } else {
-      // It's a response
       handleResponse(json as NativeRPCResponse);
     }
   } catch (e) {
@@ -138,9 +135,6 @@ function handleMessage(message: string): void {
   }
 }
 
-/**
- * Handle response from native
- */
 function handleResponse(response: NativeRPCResponse): void {
   const pending = state.pendingRequests.get(response.id);
   if (pending) {
@@ -150,13 +144,10 @@ function handleResponse(response: NativeRPCResponse): void {
   }
 }
 
-/**
- * Handle notification (event) from native
- */
 function handleNotification(notification: NativeRPCNotification): void {
   const handlers = state.eventHandlers.get(notification.method);
   if (handlers) {
-    for (const handler of handlers) {
+    for (const handler of Array.from(handlers)) {
       try {
         handler(notification.params);
       } catch (e) {
@@ -166,17 +157,14 @@ function handleNotification(notification: NativeRPCNotification): void {
   }
 }
 
-/**
- * Send subscribe request to native
- */
-async function sendSubscribe(event: string): Promise<void> {
+async function sendSubscribe(event: string, params?: Record<string, unknown>): Promise<void> {
   const connection = ensureConnection();
   const request = {
     id: generateId(),
     method: 'rpc.subscribe' as const,
-    params: { event },
+    params: { ...params, event },
   };
-  
+
   try {
     await connection.send(JSON.stringify(request));
     log('Subscribed to event:', event);
@@ -186,18 +174,15 @@ async function sendSubscribe(event: string): Promise<void> {
   }
 }
 
-/**
- * Send unsubscribe request to native
- */
 async function sendUnsubscribe(event: string): Promise<void> {
   if (state.disposed || !state.connection) return;
-  
+
   const request = {
     id: generateId(),
     method: 'rpc.unsubscribe' as const,
     params: { event },
   };
-  
+
   try {
     await state.connection.send(JSON.stringify(request));
     log('Unsubscribed from event:', event);
@@ -211,7 +196,7 @@ async function sendUnsubscribe(event: string): Promise<void> {
  *
  * @example
  * ```typescript
- * import { NativeRPC } from '@token-team/nativerpc-web';
+ * import { NativeRPC } from '@nativerpc/web';
  *
  * // Wait for bridge to be ready (important on Android)
  * await NativeRPC.ready();
@@ -231,13 +216,15 @@ async function sendUnsubscribe(event: string): Promise<void> {
 export const NativeRPC = {
   /**
    * Initialize NativeRPC with optional configuration.
-   * This is called automatically on first use.
+   * Safe to call again after `dispose()`.
    */
   init(options?: NativeRPCOptions): void {
-    if (state.connection) return;
+    if (state.connection && !state.disposed) return;
 
     state.timeout = options?.timeout ?? 30000;
     state.debug = options?.debug ?? false;
+    state.iosHandlerName = options?.iosHandlerName;
+    state.androidInterfaceName = options?.androidInterfaceName;
     state.disposed = false;
 
     ensureConnection();
@@ -245,17 +232,6 @@ export const NativeRPC = {
 
   /**
    * Call a method on a native service.
-   *
-   * @param method - Method in format "service.method"
-   * @param params - Optional parameters
-   * @returns The result data
-   * @throws {NativeRPCError} on failure
-   *
-   * @example
-   * ```typescript
-   * const count = await NativeRPC.call<number>('counter.increment');
-   * const sum = await NativeRPC.call<number>('counter.add', { value: 5 });
-   * ```
    */
   async call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
     const connection = ensureConnection();
@@ -269,10 +245,37 @@ export const NativeRPC = {
     const requestStr = JSON.stringify(request);
     log('Sending request:', request);
 
-    // Try synchronous response first (some bridges support it)
-    const syncResponse = await connection.send(requestStr);
+    // Register pending entry BEFORE send() so synchronous callback delivery
+    // from native bridges cannot race ahead of listener registration.
+    let settleResolve!: (response: NativeRPCResponse) => void;
+    let settleReject!: (error: Error) => void;
+    const responsePromise = new Promise<NativeRPCResponse>((resolve, reject) => {
+      settleResolve = resolve;
+      settleReject = reject;
+    });
+    const timeoutId = setTimeout(() => {
+      state.pendingRequests.delete(request.id);
+      settleReject(NativeRPCError.timeout(`Method call ${method} timed out`));
+    }, state.timeout);
+
+    state.pendingRequests.set(request.id, {
+      resolve: settleResolve,
+      reject: settleReject,
+      timeoutId,
+    });
+
+    let syncResponse: string | null;
+    try {
+      syncResponse = await connection.send(requestStr);
+    } catch (error) {
+      clearTimeout(timeoutId);
+      state.pendingRequests.delete(request.id);
+      throw error;
+    }
 
     if (syncResponse) {
+      clearTimeout(timeoutId);
+      state.pendingRequests.delete(request.id);
       const response = JSON.parse(syncResponse) as NativeRPCResponse;
       log('Received sync response:', response);
 
@@ -283,43 +286,24 @@ export const NativeRPC = {
       return response.result as T;
     }
 
-    // Wait for async response
-    return new Promise<T>((resolve, reject) => {
-      const timeoutId = setTimeout(() => {
-        state.pendingRequests.delete(request.id);
-        reject(NativeRPCError.timeout(`Method call ${method} timed out`));
-      }, state.timeout);
+    const response = await responsePromise;
+    log('Received async response:', response);
 
-      state.pendingRequests.set(request.id, {
-        resolve: (response) => {
-          log('Received async response:', response);
+    if (response.error) {
+      throw NativeRPCError.fromErrorObject(response.error);
+    }
 
-          if (response.error) {
-            reject(NativeRPCError.fromErrorObject(response.error));
-          } else {
-            resolve(response.result as T);
-          }
-        },
-        reject,
-        timeoutId,
-      });
-    });
+    return response.result as T;
   },
 
   /**
    * Subscribe to an event.
-   *
-   * @param event - Event in format "service.event"
-   * @param handler - Callback for event data
-   *
-   * @example
-   * ```typescript
-   * NativeRPC.on('counter.countChanged', (data) => {
-   *   console.log('Count:', data.count);
-   * });
-   * ```
    */
-  on<T = unknown>(event: string, handler: EventHandler<T>): void {
+  on<T = unknown>(
+    event: string,
+    handler: EventHandler<T>,
+    params?: Record<string, unknown>
+  ): void {
     ensureConnection();
 
     let handlers = state.eventHandlers.get(event);
@@ -332,8 +316,7 @@ export const NativeRPC = {
     handlers.add(handler as EventHandler);
 
     if (isFirstSubscriber) {
-      // Send subscribe request to native (fire and forget)
-      sendSubscribe(event).catch((e) => {
+      sendSubscribe(event, params).catch((e) => {
         log('Failed to subscribe:', e);
       });
     }
@@ -341,14 +324,6 @@ export const NativeRPC = {
 
   /**
    * Unsubscribe from an event.
-   *
-   * @param event - Event in format "service.event"
-   * @param handler - The handler to remove
-   *
-   * @example
-   * ```typescript
-   * NativeRPC.off('counter.countChanged', myHandler);
-   * ```
    */
   off<T = unknown>(event: string, handler: EventHandler<T>): void {
     const handlers = state.eventHandlers.get(event);
@@ -358,7 +333,6 @@ export const NativeRPC = {
 
     if (handlers.size === 0) {
       state.eventHandlers.delete(event);
-      // Send unsubscribe request to native (fire and forget)
       sendUnsubscribe(event).catch((e) => {
         log('Failed to unsubscribe:', e);
       });
@@ -374,18 +348,6 @@ export const NativeRPC = {
 
   /**
    * Wait for the native bridge to be ready.
-   *
-   * On iOS, the bridge is typically available immediately.
-   * On Android, the bridge may not be available until after the page starts loading.
-   *
-   * @param timeout Maximum time to wait in milliseconds (default: 5000)
-   * @returns Promise that resolves when bridge is ready
-   *
-   * @example
-   * ```typescript
-   * await NativeRPC.ready();
-   * const result = await NativeRPC.call('service.method');
-   * ```
    */
   ready(timeout?: number): Promise<void> {
     return waitForBridgeFn(timeout);
@@ -398,21 +360,17 @@ export const NativeRPC = {
     if (state.disposed) return;
     state.disposed = true;
 
-    // Reject all pending requests
-    for (const [id, pending] of state.pendingRequests) {
+    for (const [, pending] of state.pendingRequests) {
       clearTimeout(pending.timeoutId);
       pending.reject(NativeRPCError.connectionError('NativeRPC disposed'));
     }
     state.pendingRequests.clear();
 
-    // Clear event handlers
     state.eventHandlers.clear();
 
-    // Unsubscribe from messages
     state.unsubscribeMessages?.();
     state.unsubscribeMessages = null;
 
-    // Close connection
     state.connection?.close();
     state.connection = null;
   },

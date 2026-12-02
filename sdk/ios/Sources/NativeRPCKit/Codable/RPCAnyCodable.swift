@@ -4,6 +4,7 @@
 // Type-erased Codable wrapper for dynamic JSON values
 
 import Foundation
+import CoreFoundation
 
 /// A type-erased Codable value that can hold any JSON-compatible type
 ///
@@ -50,12 +51,20 @@ public struct RPCAnyCodable: Codable, @unchecked Sendable {
         switch value {
         case is NSNull:
             try container.encodeNil()
-        case let bool as Bool:
-            try container.encode(bool)
-        case let int as Int:
-            try container.encode(int)
-        case let double as Double:
-            try container.encode(double)
+        case let number as NSNumber:
+            // NOTE: JSONSerialization bridges 0/1 to NSNumber, which also casts to Bool.
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                try container.encode(number.boolValue)
+            } else {
+                switch String(cString: number.objCType) {
+                case "f", "d":
+                    try container.encode(number.doubleValue)
+                case "C", "S", "I", "L", "Q":
+                    try container.encode(number.uint64Value)
+                default:
+                    try container.encode(number.int64Value)
+                }
+            }
         case let string as String:
             try container.encode(string)
         case let array as [Any]:

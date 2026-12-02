@@ -1,8 +1,6 @@
 // NativeRPCLog.swift
 // NativeRPCKit
 //
-// Created by 吕良(吕游)
-//
 // Unified logging for NativeRPCKit and related modules.
 
 import Foundation

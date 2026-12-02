@@ -1,344 +1,317 @@
 # NativeRPC
 
-NativeRPC is a **protocol-first RPC framework** with standalone native SDKs for iOS and Android, and pluggable connection layers. It features a declarative, Expo Modules-style DSL for Swift and Kotlin, and ships with a Flutter integration that uses MethodChannel for transport.
+NativeRPC is a **protocol-first, SDK-isolated RPC framework** with standalone native SDKs for iOS (pure SwiftPM + Swift Macros) and Android (Kotlin + KSP auto-registration), pluggable connection layers (Flutter `BasicMessageChannel`, WebView bridge, React Native TurboModule, or custom transports), and a TypeScript contract code generator.
 
 ## Key Features
 
-- **Protocol-First Design**: NativeRPC is a unified protocol, not just a Flutter plugin
-- **Standalone SDKs**: iOS and Android SDKs work independently, no Flutter required
-- **Pluggable Connections**: Use MethodChannel, WebSocket, HTTP, or implement custom transports
-- **Declarative DSL**: Expo Modules-inspired API for Swift and Kotlin services
-- **Type-Safe Code Generation**: Generate Dart/Swift/Kotlin clients from TypeScript interfaces
-- **Single Channel Design**: All RPC calls share one connection per host
-- **Interceptor Middleware**: Pluggable middleware for logging, monitoring, and custom processing
+- **Protocol-First Design**: Language-agnostic simplified JSON-RPC 2.0 protocol (requests, responses, errors, notifications, and `rpc.subscribe` / `rpc.unsubscribe`)
+- **Standalone Native SDKs**: iOS (`NativeRPCKit`) and Android (`com.nativerpc`) have zero Flutter dependencies
+- **Compile-Time Service Auto-Registration**:
+  - **iOS**: `@RPCServiceRegister("serviceName")` Swift Macro (Member + Peer macro) + Mach-O section scanning via `NativeRPCServiceCenter.shared.autoScan()`
+  - **Android**: `@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP processor generating `NativeRPCGeneratedServiceRegistry.registerAll()`
+- **Pluggable Connections**:
+  - **Flutter** (`native_rpc_flutter`): Dedicated `BasicMessageChannel<String?>` (`native_rpc`) with handshake (`reset`/`close`), ref-counted event streams, `waitForUser`, Android `NativeRPCHost` / permission / activity-result adapters, and pure SwiftPM iOS integration
+  - **[React Native](connections/react-native/README.md)**: Codegen TurboModule with synchronous caller-thread methods, asynchronous RPC and scoped native events
+  - **WebView** (`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`): Direct JSON-RPC bridge for `WKWebView` and Android `WebView` with iframe `frameId` routing
+  - **Custom**: Subclass `NativeRPCConnection` for WebSocket, IPC, or in-memory testing
+- **Declarative DSL & Strict Concurrency**: Expo Modules-style DSL with Swift 6 strict concurrency (`@MainActor` by default + `BackgroundAsyncFunction`) and Kotlin coroutines + `kotlinx.serialization`
+- **Unified Contract Codegen** (`nativerpc-codegen`): Generate strongly typed Dart, Swift, and Kotlin contracts plus JSON manifest from a single TypeScript schema
 
-## Installation
+## Installation & Integration
 
-### iOS (Swift Package Manager)
+NativeRPC is currently consumed from a local git clone (no tagged releases or npm / pub.dev packages are published yet). Clone this repository first and integrate directly from your local checkout (`path/to/NativeRPC`):
 
-Add the following to your `Package.swift` or use Xcode's "Add Package Dependencies":
+```bash
+git clone https://github.com/FeliksLv01/NativeRPC.git
+```
+
+### iOS (Pure Swift Package Manager)
+
+Reference the local repository root `Package.swift` (Swift 6.0+, iOS 15+ / macOS 12+; `sdk/ios/Package.swift` is also available for the standalone iOS package):
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FeliksLv01/NativeRPC.git", from: "1.0.0")
+    .package(path: "path/to/NativeRPC")
 ]
 ```
 
-Or add via Xcode: File → Add Package Dependencies → Enter repository URL.
+Add the `NativeRPCKit` library product to your target (SwiftPM derives the package identity from the last path component, `"NativeRPC"` for `path/to/NativeRPC`). Targets that use `@RPCServiceRegister` must enable `SymbolLinkageMarkers`:
 
-### iOS (CocoaPods)
-
-Add to your `Podfile`:
-
-```ruby
-pod 'NativeRPCKit', :git => 'https://github.com/FeliksLv01/NativeRPC.git'
+```swift
+.target(
+    name: "MyApp",
+    dependencies: [
+        .product(name: "NativeRPCKit", package: "NativeRPC"),
+    ],
+    swiftSettings: [
+        .enableExperimentalFeature("SymbolLinkageMarkers"),
+    ]
+)
 ```
 
-### Android (Gradle)
+Verify locally from the cloned repository root (or inside `sdk/ios`):
 
-Add to your `build.gradle.kts`:
+```bash
+swift test
+```
+
+### Android (Gradle + KSP)
+
+Include the SDK and KSP processor modules from your local clone in `settings.gradle.kts`:
 
 ```kotlin
+include(":nativerpc-sdk")
+project(":nativerpc-sdk").projectDir = file("path/to/NativeRPC/sdk/android")
+
+include(":nativerpc-processor")
+project(":nativerpc-processor").projectDir = file("path/to/NativeRPC/sdk/android/processor")
+```
+
+Configure dependencies in your module's `build.gradle.kts`:
+
+```kotlin
+plugins {
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.devtools.ksp")
+}
+
 dependencies {
-    implementation("com.itoken.team:nativerpc:1.0.0")
+    implementation(project(":nativerpc-sdk"))
+    ksp(project(":nativerpc-processor"))
 }
 ```
 
-### Flutter
+### Flutter (`native_rpc_flutter`)
 
-Add to your `pubspec.yaml`:
+Add a local `path` dependency to `pubspec.yaml`:
 
 ```yaml
 dependencies:
   native_rpc_flutter:
-    git:
-      url: https://github.com/FeliksLv01/NativeRPC.git
-      path: connections/flutter/native_rpc_flutter
+    path: path/to/NativeRPC/connections/flutter/native_rpc_flutter
 ```
+
+- **iOS**: Integrated via Flutter Swift Package Manager (`connections/flutter/native_rpc_flutter/ios/native_rpc_flutter/Package.swift`), which resolves `NativeRPCKit` directly from the local repository root (`../../../../..`).
+- **Android**: Include `:nativerpc-sdk` (`path/to/NativeRPC/sdk/android`, and `:nativerpc-processor` at `path/to/NativeRPC/sdk/android/processor` if using KSP) in your app's `android/settings.gradle.kts` (see `connections/flutter/native_rpc_flutter/example/android/settings.gradle.kts`).
+
+Verify the plugin locally:
+
+```bash
+cd connections/flutter/native_rpc_flutter
+flutter pub get
+flutter analyze
+flutter test
+```
+
+### Web (`@nativerpc/web`)
+
+`@nativerpc/web` is not published to npm; it is managed in this repository's pnpm workspace (`pnpm-workspace.yaml` -> `connections/web`). Install, build, and verify from the cloned repository root:
+
+```bash
+pnpm install
+pnpm --filter @nativerpc/web build
+pnpm --filter @nativerpc/web test
+pnpm --filter web-counter build
+```
+
+- **Inside a pnpm workspace** (as in `examples/web-counter/package.json`): depend on `"@nativerpc/web": "workspace:*"`.
+- **From a standalone local web project**: build `connections/web` first so `connections/web/dist/` is generated, then depend on `"@nativerpc/web": "file:path/to/NativeRPC/connections/web"`.
 
 ## Protocol
 
-NativeRPC uses a **simplified JSON-RPC 2.0** protocol (without the `jsonrpc` field).
+NativeRPC uses a simplified JSON-RPC 2.0 wire format (without the `jsonrpc` field):
 
-### Request (Method Call)
+- **Call**: `{"id":"1","method":"counter.add","params":{"value":5}}`
+- **Result**: `{"id":"1","result":5}`
+- **Error**: `{"id":"1","error":{"code":-32601,"message":"Method not found"}}`
+- **Subscribe**: `{"id":"2","method":"rpc.subscribe","params":{"event":"counter.countChanged"}}`
+- **Unsubscribe**: `{"id":"3","method":"rpc.unsubscribe","params":{"event":"counter.countChanged"}}`
+- **Event Notification**: `{"method":"counter.countChanged","params":{"count":5}}`
 
-```json
-{
-  "id": "1",
-  "method": "counter.increment",
-  "params": {"step": 1}
-}
-```
+## Quick Start
 
-### Response (Success)
-
-```json
-{
-  "id": "1",
-  "result": 42
-}
-```
-
-### Response (Error)
-
-```json
-{
-  "id": "1",
-  "error": {
-    "code": -32601,
-    "message": "Method not found",
-    "data": {}
-  }
-}
-```
-
-### Notification (Event, no id)
-
-```json
-{
-  "method": "counter.countChanged",
-  "params": {"count": 42}
-}
-```
-
-## Usage Examples
-
-### Flutter with MethodChannel
-
-**Dart (Flutter app):**
-
-```dart
-import 'package:native_rpc_flutter/native_rpc_flutter.dart';
-
-// Call methods (auto-initializes on first use)
-final value = await NativeRPC.call<int>('counter.increment');
-print('New count: $value');
-
-// With parameters
-final sum = await NativeRPC.call<int>('math.add', {'a': 1, 'b': 2});
-
-// Listen to events
-NativeRPC.on('counter.countChanged', (data) {
-  print('Count changed: ${data["count"]}');
-});
-
-// Remove listener
-NativeRPC.off('counter.countChanged', myHandler);
-```
-
-**Swift (iOS):**
+### 1. Define a Service on iOS (Swift + Macro)
 
 ```swift
 import NativeRPCKit
 
-class CounterService: NativeRPCService {
+struct AddParams: Codable, Sendable {
+    let value: Int
+}
+
+@RPCServiceRegister("counter")
+final class CounterService: NativeRPCService {
     private var count = 0
 
     @ServiceDefinitionBuilder
     override func definition() -> ServiceDefinitionContainer {
-        Name("counter")
-        
-        Function("increment") { [weak self] () -> Int in
-            guard let self else { return 0 }
+        Function("increment") { () -> Int in
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count
         }
-        
+
+        AsyncFunction("add") { (params: AddParams) async throws -> Int in
+            self.count += params.value
+            self.emit("countChanged", data: ["count": self.count])
+            return self.count
+        }
+
         Events("countChanged")
     }
 }
 
-// In AppDelegate.swift
-let host = NativeRPCHost()
-host.register(CounterService())
-
-let connection = FlutterMethodChannelConnection(channelName: "native_rpc")
-host.addConnection(connection)
+// At app startup:
+NativeRPCServiceCenter.shared.autoScan()
 ```
 
-**Kotlin (Android):**
+### 2. Define a Service on Android (Kotlin + KSP)
 
 ```kotlin
-import com.itoken.team.nativerpc.core.*
-import com.itoken.team.nativerpc.dsl.*
+package com.example.app
 
+import com.nativerpc.core.NativeRPCContext
+import com.nativerpc.core.NativeRPCService
+import com.nativerpc.core.RPCServiceRegister
+import com.nativerpc.core.RPCServiceRegistryRoot
+import com.nativerpc.dsl.serviceDefinition
+import com.nativerpc.generated.NativeRPCGeneratedServiceRegistry
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class AddParams(val value: Int)
+
+@RPCServiceRegister("counter")
 class CounterService : NativeRPCService() {
     private var count = 0
 
     override fun definition() = serviceDefinition {
-        Name("counter")
-        
-        Function0<Int>("increment") {
+        Function<Int>("increment") {
             count++
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
+        AsyncFunction<AddParams, Int>("add") { params ->
+            count += params.value
+            emit("countChanged", mapOf("count" to count))
+            count
+        }
         Events("countChanged")
     }
 }
 
-// In MainActivity.kt
-val host = NativeRPCHost()
-host.register(CounterService())
-
-val connection = FlutterMethodChannelConnection(channelName = "native_rpc")
-host.addConnection(connection)
-```
-
-### Standalone iOS SDK (No Flutter)
-
-```swift
-import NativeRPCKit
-
-// Create your custom connection (e.g., WebSocket)
-class MyWebSocketConnection: NativeRPCConnection {
-    func send(_ message: String) {
-        // Send JSON message over WebSocket
+// At app startup (annotated with @RPCServiceRegistryRoot):
+@RPCServiceRegistryRoot
+class AppRegistry {
+    fun init() {
+        NativeRPCGeneratedServiceRegistry.registerAll()
     }
-    
-    // Call onMessage() when receiving data
 }
-
-let host = NativeRPCHost()
-host.register(CounterService())
-
-let connection = MyWebSocketConnection()
-host.addConnection(connection)
 ```
 
-### Standalone Android SDK (No Flutter)
+### 3. Call from Flutter (Dart)
 
-```kotlin
-import com.itoken.team.nativerpc.core.*
-import com.itoken.team.nativerpc.connection.*
+```dart
+import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
-// Create your custom connection
-class MyWebSocketConnection : NativeRPCConnection() {
-    override fun send(message: String) {
-        // Send JSON message over WebSocket
-    }
-    
-    // Call onMessage() when receiving data
-}
+// Generated typed clients call NativeRPCClient.shared directly, or use NativeRPC facade:
+final next = await NativeRPC.call<int>('counter.increment');
 
-val host = NativeRPCHost()
-host.register(CounterService())
+// Stream-based events (auto-subscribes on first listener, unsubscribes on last cancel)
+final sub = NativeRPCClient.shared.events('counter.countChanged').listen((data) {
+  print('Count changed: $data');
+});
 
-val connection = MyWebSocketConnection()
-host.addConnection(connection)
+// Interactive calls (e.g. picker / permission prompt) without execution timeout
+final picked = await NativeRPCClient.waitForUser(() => NativeRPCClient.shared.call('media.pick'));
+
+// Clean up
+await sub.cancel();
+await NativeRPCClient.shared.dispose();
 ```
+
+### 4. Call from WebView (TypeScript)
+
+```typescript
+import { NativeRPC } from '@nativerpc/web';
+
+await NativeRPC.ready();
+const count = await NativeRPC.call<number>('counter.increment');
+
+const onChanged = (data: { count: number }) => console.log('Count:', data.count);
+NativeRPC.on('counter.countChanged', onChanged);
+// Later:
+NativeRPC.off('counter.countChanged', onChanged);
+NativeRPC.dispose();
+```
+
+Native WebView attachment:
+- **iOS**: `let connection = WebViewNativeRPCConnection(webView: webView, rootViewController: self)` (call `connection.close()` on `@MainActor` when done)
+- **Android**: `val bridge = WebViewNativeRPCBridge(webView, activity = this).apply { attach() }` (call `bridge.detach()` in `onDestroy()`)
 
 ## Logging & Interceptors (iOS)
 
-NativeRPC provides a middleware system for logging, monitoring, and custom processing. By default, the SDK produces no log output.
-
-### Enable Logging
-
 ```swift
 import NativeRPCKit
 
-// Use built-in logging interceptor
-NativeRPCServiceCenter.shared.addInterceptor(
-    NativeRPCLoggingInterceptor(logLevel: .info)
-)
-```
-
-### Custom OSLog Integration
-
-```swift
-import NativeRPCKit
-import os.log
-
-final class OSLogInterceptor: NativeRPCInterceptor {
-    private let logger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "com.app.NativeRPC",
-        category: "NativeRPC"
-    )
-    
-    func willProcessRequest(_ request: NativeRPCRequestInfo, context: NativeRPCInterceptorContext) {
-        logger.info("→ \(request.method)")
-    }
-    
-    func didProcessRequest(_ response: NativeRPCResponseInfo, for request: NativeRPCRequestInfo, context: NativeRPCInterceptorContext) {
-        let durationMs = String(format: "%.2f", response.duration * 1000)
-        if response.isSuccess {
-            logger.info("← \(request.method) ✓ (\(durationMs)ms)")
-        } else if let error = response.error {
-            logger.error("← \(request.method) ✗ [\(error.code)] \(error.message)")
-        }
-    }
-    
-    func willSendEvent(_ event: NativeRPCEventInfo, context: NativeRPCInterceptorContext) {
-        logger.info("⇢ \(event.event)")
-    }
+NativeRPCLog.handler = { level, message in
+    print("[\(level)] \(message)")
 }
-
-// Add to service center
-NativeRPCServiceCenter.shared.addInterceptor(OSLogInterceptor())
+NativeRPCServiceCenter.shared.addInterceptor(NativeRPCLoggingInterceptor(logLevel: .info))
 ```
 
-## Code Generation
+## Contract Code Generation
 
-Generate type-safe clients from TypeScript interfaces:
+Generate strongly typed Dart clients, Swift/Kotlin protocols and bindings, and a JSON manifest from TypeScript interfaces:
 
 ```bash
 cd codegen
-npm install
-npm run generate -- generate --config examples/config.json
+pnpm install
+pnpm run build
+node bin/native-rpc-codegen.js generate --config examples/config.json
+node bin/native-rpc-codegen.js check --config examples/config.json
 ```
 
-See [codegen/README.md](codegen/README.md) for details.
+See [codegen/README.md](codegen/README.md) for the full contract specification, JSDoc tags (`@shouldExport`, `@serviceName`, `@rpcKind events`, `@platforms`, `@iosExecution`, `@androidExecution`, `@example`, `@minVersion`), and CLI commands (`generate`, `check`, `scan`).
 
-## Error Codes (JSON-RPC 2.0 Standard)
+## Error Codes
 
-| Code | Name | Description |
-|------|------|-------------|
-| -32700 | Parse error | Invalid JSON |
-| -32600 | Invalid Request | Invalid request object |
-| -32601 | Method not found | Method doesn't exist |
-| -32602 | Invalid params | Invalid parameters |
-| -32603 | Internal error | Internal error |
-| -32001 | Service not found | Service doesn't exist |
-| -32002 | Event not found | Event doesn't exist |
-| -32003 | Timeout | Request timed out |
-| -32004 | Connection error | Connection failed |
+| Code | Name | Scope |
+|------|------|-------|
+| `-32700` | Parse error | Standard JSON-RPC 2.0 (all layers) |
+| `-32600` | Invalid request | Standard JSON-RPC 2.0 (all layers) |
+| `-32601` | Method not found | Standard JSON-RPC 2.0 (all layers) |
+| `-32602` | Invalid params | Standard JSON-RPC 2.0 (all layers) |
+| `-32603` | Internal error | Standard JSON-RPC 2.0 (all layers) |
+| `-32001` | Service not found | Native SDKs |
+| `-32002` | Event not found | Native SDKs |
+| `-32003` | Event not declared (Native SDKs) / Timeout (Flutter & Web clients) | Transport / Native |
+| `-32004` | Timeout (Native SDKs) / Connection error (Flutter & Web clients) | Transport / Native |
+| `-32005` | Connection error | Native SDKs |
+| `-32006` | Connection type not supported | Native SDKs |
+| `-32007` | Permission denied | Android SDK |
+| `-32008` | Operation failed | Android SDK |
 
 ## Project Structure
 
-```
+```text
 NativeRPC/
-├── sdk/                             # Standalone native SDKs
-│   ├── ios/                        # Swift SDK (NativeRPCKit)
-│   └── android/                    # Kotlin SDK
-│
-├── connections/                     # Connection layer implementations
-│   └── flutter/
-│       └── native_rpc_flutter/     # Flutter plugin
-│
-├── codegen/                         # TypeScript code generator
-│   ├── src/                        # Generator source
-│   ├── templates/                  # Mustache templates
-│   └── examples/                   # Example configs
-│
+├── Package.swift                           # Root SwiftPM manifest (NativeRPCKit + NativeRPCKitMacros)
+├── pnpm-workspace.yaml                     # pnpm workspace (`connections/web`, `examples/web-counter`, `codegen`)
+├── sdk/
+│   ├── ios/                                # Standalone Swift SDK + SwiftSyntax Macros (pure SwiftPM)
+│   └── android/                            # Standalone Kotlin SDK (`com.nativerpc`)
+│       └── processor/                      # KSP annotation processor (`com.nativerpc.processor`)
+├── connections/
+│   ├── flutter/
+│   │   └── native_rpc_flutter/             # Flutter plugin (Dart + SwiftPM iOS + Android + example)
+│   └── web/                                # `@nativerpc/web` WebView bridge SDK
+├── codegen/                                # `nativerpc-codegen` TypeScript contract generator
 ├── examples/
-│   └── flutter_counter/            # Flutter example app
-│
-├── docs/                            # Documentation
-├── Package.swift                    # SPM package (root)
-└── NativeRPCKit.podspec            # CocoaPods spec (root)
+│   └── web-counter/                        # React + Vite WebView counter demo
+└── docs/                                   # Architecture & codegen documentation
 ```
-
-## Design Principles
-
-1. **Protocol-First**: The message format is language-agnostic JSON (simplified JSON-RPC 2.0)
-2. **SDK Isolation**: iOS and Android SDKs have zero Flutter dependencies
-3. **Pluggable Connections**: Connection layer is abstracted (MethodChannel, WebSocket, etc.)
-4. **Single Channel**: All RPC calls share one connection/channel per host
-5. **Type Safety**: Generator produces type-safe code from TypeScript interfaces
-6. **Declarative DSL**: Services defined with simple, readable syntax
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

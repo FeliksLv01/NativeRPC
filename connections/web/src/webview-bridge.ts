@@ -130,19 +130,19 @@ export interface WebViewBridgeConnectionOptions {
  *
  * ```swift
  * import WebKit
+ * import NativeRPCKit
  *
  * class ViewController: UIViewController {
  *     let webView: WKWebView = ...
- *     let rpcHost: NativeRPCHost = ...
+ *     var connection: WebViewNativeRPCConnection?
  *
  *     override func viewDidLoad() {
  *         super.viewDidLoad()
- *         
- *         // Create bridge
- *         let bridge = WebViewNativeRPCBridge(webView: webView, host: rpcHost)
- *         
- *         // Register with WKWebView
- *         webView.configuration.userContentController.add(bridge, name: "nativeRPC")
+ *         connection = WebViewNativeRPCConnection(webView: webView, rootViewController: self)
+ *     }
+ *
+ *     deinit {
+ *         Task { @MainActor [connection] in connection?.close() }
  *     }
  * }
  * ```
@@ -152,16 +152,16 @@ export interface WebViewBridgeConnectionOptions {
  * ```kotlin
  * class MainActivity : AppCompatActivity() {
  *     private lateinit var webView: WebView
- *     private lateinit var rpcHost: NativeRPCHost
+ *     private var bridge: WebViewNativeRPCBridge? = null
  *
  *     override fun onCreate(savedInstanceState: Bundle?) {
  *         super.onCreate(savedInstanceState)
- *         
- *         // Create bridge
- *         val bridge = WebViewNativeRPCBridge(webView, rpcHost)
- *         
- *         // Register with WebView
- *         webView.addJavascriptInterface(bridge, "NativeRPC")
+ *         bridge = WebViewNativeRPCBridge(webView, activity = this).apply { attach() }
+ *     }
+ *
+ *     override fun onDestroy() {
+ *         bridge?.detach()
+ *         super.onDestroy()
  *     }
  * }
  * ```
@@ -169,16 +169,15 @@ export interface WebViewBridgeConnectionOptions {
  * ## Web Usage
  *
  * ```typescript
- * import { WebViewBridgeConnection, NativeRPCClient } from '@token-team/nativerpc-web';
+ * import { NativeRPC } from '@nativerpc/web';
  *
- * const connection = new WebViewBridgeConnection();
- * const client = new NativeRPCClient(connection);
+ * await NativeRPC.ready();
  *
  * // Call native method
- * const result = await client.call('counter.increment', { step: 1 });
+ * const result = await NativeRPC.call('counter.increment', { step: 1 });
  *
  * // Subscribe to events
- * await client.subscribe('counter.countChanged', (data) => {
+ * NativeRPC.on('counter.countChanged', (data) => {
  *   console.log('Count changed:', data);
  * });
  * ```
@@ -339,10 +338,8 @@ export class WebViewBridgeConnection implements NativeRPCConnection {
   }
 
   private sendToAndroid(message: string): string | null {
-    const bridge = window as unknown as AndroidWebViewBridge;
-    
     // Access interface dynamically to support custom names
-    const nativeInterface = (window as any)[this.androidInterfaceName];
+    const nativeInterface = (window as unknown as Record<string, AndroidWebViewBridge['NativeRPC'] | undefined>)[this.androidInterfaceName];
     
     if (!nativeInterface) {
       throw new Error(`Android interface '${this.androidInterfaceName}' not found`);

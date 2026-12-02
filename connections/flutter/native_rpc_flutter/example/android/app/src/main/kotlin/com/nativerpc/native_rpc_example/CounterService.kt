@@ -1,125 +1,123 @@
-// CounterService.kt
-// NativeRPC Example
-//
-// A simple counter service demonstrating NativeRPC DSL usage with Params pattern
-
 package com.nativerpc.native_rpc_example
 
-import com.itoken.team.nativerpc.core.NativeRPCService
-import com.itoken.team.nativerpc.core.NativeRPCContext
-import com.itoken.team.nativerpc.core.NativeRPCServiceFactory
-import com.itoken.team.nativerpc.dsl.serviceDefinition
+import com.nativerpc.core.NativeRPCError
+import com.nativerpc.core.NativeRPCService
+import com.nativerpc.core.RPCServiceRegister
+import com.nativerpc.dsl.serviceDefinition
+import kotlinx.coroutines.delay
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.serializer
 
-// region Params Types
+@Serializable
+data class AddParams(val value: Int)
+
+@Serializable
+data class SetValueParams(val value: Int)
+
+@Serializable
+data class GetValueDelayedParams(val delayMs: Long)
+
+@Serializable
+data class AddDelayedParams(val value: Int, val delayMs: Long)
+
+@Serializable
+data class DivideByParams(val divisor: Int)
+
+@Serializable
+data class MultiplyAsyncParams(val multiplier: Int)
+
+@Serializable
+data class RemoteValueResult(val remoteValue: Int, val timestamp: Long)
 
 /**
- * Parameters for `add` method
+ * Counter service automatically registered via KSP `@RPCServiceRegister`.
  */
-data class AddParams(
-    val value: Int
-)
-
-/**
- * Parameters for `setValue` method
- */
-data class SetValueParams(
-    val value: Int
-)
-
-// endregion
-
-/**
- * Example CounterService that demonstrates the NativeRPC DSL with Params pattern.
- * 
- * This service uses the new type-safe Params pattern where method parameters
- * are bundled into data classes (like iOS's Codable structs).
- */
-class CounterService(context: NativeRPCContext? = null) : NativeRPCService() {
-    
-    // region Factory
-    
-    companion object {
-        /**
-         * Factory for creating CounterService instances per-connection.
-         * Register with: NativeRPCServiceCenter.register(CounterService.Factory)
-         */
-        val Factory = object : NativeRPCServiceFactory<CounterService> {
-            override val serviceName = "counter"
-            override fun create(context: NativeRPCContext?) = CounterService(context)
-        }
-    }
-    
-    // endregion
-    
-    // region Initialization
-    
-    init {
-        this.internalContext = context
-    }
-    
-    // endregion
-    
-    /** The current counter value */
+@RPCServiceRegister("counter")
+class CounterService : NativeRPCService() {
     private var count: Int = 0
-    
-    /**
-     * Build the service definition using the DSL with Params pattern
-     */
+
     override fun definition() = serviceDefinition {
-        // Note: Name is auto-set from Factory.serviceName
-        
-        // Constants
+        CallerFunction<String>("getVersion", resultSerializer = serializer<String>()) { "1" }
         Constant("initialValue") { 0 }
         Constant("maxValue") { 1000 }
-        
-        // Get the current counter value (no params)
-        Function<Int>("getValue") { 
-            count 
+
+        Function<Int>("getValue") {
+            count
         }
-        
-        // Increment the counter and return the new value (no params)
+
         Function<Int>("increment") {
             count++
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
-        // Decrement the counter and return the new value (no params)
+
         Function<Int>("decrement") {
             count--
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
-        // Add a value to the counter (with Params)
+
         Function<AddParams, Int>("add") { params ->
             count += params.value
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
-        // Reset the counter to zero (no params)
+
         Function<Int>("reset") {
             count = 0
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
-        // Set the counter to a specific value (with Params)
+
         Function<SetValueParams, Int>("setValue") { params ->
             count = params.value
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
-        // Declare events this service can emit
+
+        AsyncFunction<GetValueDelayedParams, Int>("getValueDelayed") { params ->
+            delay(params.delayMs.coerceAtLeast(0))
+            count
+        }
+
+        AsyncFunction<Int>("getValueOnMain") {
+            count
+        }
+
+        AsyncFunction<AddDelayedParams, Int>("addDelayed") { params ->
+            delay(params.delayMs.coerceAtLeast(0))
+            count += params.value
+            emit("countChanged", mapOf("count" to count))
+            count
+        }
+
+        AsyncFunction<DivideByParams, Int>("divideBy") { params ->
+            if (params.divisor == 0) {
+                throw NativeRPCError.invalidParams("Cannot divide by zero")
+            }
+            delay(100)
+            count / params.divisor
+        }
+
+        AsyncFunction<RemoteValueResult>("fetchRemoteValue") {
+            delay(500)
+            RemoteValueResult(
+                remoteValue = count * 2,
+                timestamp = System.currentTimeMillis(),
+            )
+        }
+
+        AsyncFunction<MultiplyAsyncParams, Int>("multiplyAsync") { params ->
+            delay(300)
+            count * params.multiplier
+        }
+
         Events("countChanged")
-        
-        // Lifecycle hooks
+
         OnCreate {
             println("[CounterService] Service created")
         }
-        
+
         OnDestroy {
             println("[CounterService] Service destroyed")
         }

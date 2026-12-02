@@ -1,294 +1,238 @@
 # NativeRPC
 
-NativeRPC 是一个 **协议优先的 RPC 框架**，为 iOS 和 Android 提供独立的原生 SDK，以及可插拔的连接层。它具有声明式的、Expo Modules 风格的 Swift 和 Kotlin DSL，并提供使用 MethodChannel 进行传输的 Flutter 集成。
+NativeRPC 是一个**协议优先、SDK 隔离的跨端 RPC 框架**，提供独立的 iOS（纯 SwiftPM + Swift Macros）和 Android（Kotlin + KSP 自动注册）原生 SDK、可插拔连接层（Flutter `BasicMessageChannel`、WebView 桥接、自定义传输）以及基于 TypeScript 契约的代码生成器。
 
-## 主要特性
+## 核心特性
 
-- **协议优先设计**：NativeRPC 是一个统一的协议，不仅仅是 Flutter 插件
-- **独立 SDK**：iOS 和 Android SDK 可独立工作，无需 Flutter
-- **可插拔连接**：使用 MethodChannel、WebSocket、HTTP 或实现自定义传输
-- **声明式 DSL**：为 Swift 和 Kotlin 服务提供受 Expo Modules 启发的 API
-- **类型安全代码生成**：从 TypeScript 接口生成 Dart/Swift/Kotlin 客户端
-- **单通道设计**：每个主机的所有 RPC 调用共享一个连接
+- **协议优先**：语言无关的简化 JSON-RPC 2.0 协议（调用、响应、错误、事件通知、`rpc.subscribe` / `rpc.unsubscribe`）
+- **原生 SDK 独立**：iOS（`NativeRPCKit`）与 Android（`com.nativerpc`）零 Flutter 依赖
+- **编译期服务自动注册**：
+  - **iOS**：`@RPCServiceRegister("serviceName")` Swift Macro（Member + Peer）+ `NativeRPCServiceCenter.shared.autoScan()` Mach-O 段扫描
+  - **Android**：`@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP 处理器自动生成 `NativeRPCGeneratedServiceRegistry.registerAll()`
+- **可插拔连接层**：
+  - **Flutter**（`native_rpc_flutter`）：专用 `BasicMessageChannel<String?>`（`native_rpc`），支持握手（`reset`/`close`）、引用计数事件流、`waitForUser` 交互调用、Android 权限与 ActivityResult 适配、纯 SwiftPM iOS 集成
+  - **WebView**（`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`）：直连 `WKWebView` 与 Android `WebView`，支持 iframe `frameId` 路由
+  - **自定义连接**：继承 `NativeRPCConnection` 即可接入 WebSocket 或自定义通道
+- **声明式 DSL 与严格并发**：iOS 全面支持 Swift 6 严格并发（默认 `@MainActor` + `BackgroundAsyncFunction`），Android 支持 Kotlin 协程与 `kotlinx.serialization`
+- **统一契约代码生成**（`nativerpc-codegen`）：从单一 TypeScript 契约生成 Dart、Swift、Kotlin 强类型代码与 JSON manifest
 
-## 安装
+## 安装与集成
 
-### iOS (Swift Package Manager)
+当前 NativeRPC 尚未发布 Git Tag 版本，也未发布到 npm 或 pub.dev。请先在本地 clone 仓库，并按以下本地路径接入（下文中 `path/to/NativeRPC` 表示本地仓库目录）：
 
-在 `Package.swift` 中添加以下内容或使用 Xcode 的"添加包依赖"：
+```bash
+git clone https://github.com/FeliksLv01/NativeRPC.git
+```
+
+### iOS（纯 Swift Package Manager）
+
+在 `Package.swift` 中以本地路径引入仓库根目录（Swift 6.0+，iOS 15+ / macOS 12+；也可直接指向独立 iOS 包 `sdk/ios/Package.swift`）：
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FeliksLv01/NativeRPC.git", from: "1.0.0")
+    .package(path: "path/to/NativeRPC")
 ]
 ```
 
-或通过 Xcode 添加：File → Add Package Dependencies → 输入仓库 URL。
+在目标 target 中引入 `NativeRPCKit`（SwiftPM 会取 `.package(path:)` 路径的最后一级目录名作为包标识，例如 `path/to/NativeRPC` 对应 `"NativeRPC"`）；使用 `@RPCServiceRegister` 的 target 须开启 `SymbolLinkageMarkers`：
 
-### iOS (CocoaPods)
-
-在 `Podfile` 中添加：
-
-```ruby
-pod 'NativeRPCKit', :git => 'https://github.com/FeliksLv01/NativeRPC.git'
+```swift
+.target(
+    name: "MyApp",
+    dependencies: [
+        .product(name: "NativeRPCKit", package: "NativeRPC"),
+    ],
+    swiftSettings: [
+        .enableExperimentalFeature("SymbolLinkageMarkers"),
+    ]
+)
 ```
 
-### Android (Gradle)
+在本地仓库根目录（或 `sdk/ios`）运行测试验证：
 
-在 `build.gradle.kts` 中添加：
+```bash
+swift test
+```
+
+### Android（Gradle + KSP）
+
+在 `settings.gradle.kts` 中从本地仓库引入 SDK 与 KSP 处理器：
 
 ```kotlin
+include(":nativerpc-sdk")
+project(":nativerpc-sdk").projectDir = file("path/to/NativeRPC/sdk/android")
+
+include(":nativerpc-processor")
+project(":nativerpc-processor").projectDir = file("path/to/NativeRPC/sdk/android/processor")
+```
+
+在业务模块的 `build.gradle.kts` 中配置：
+
+```kotlin
+plugins {
+    id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.devtools.ksp")
+}
+
 dependencies {
-    implementation("com.itoken.team:nativerpc:1.0.0")
+    implementation(project(":nativerpc-sdk"))
+    ksp(project(":nativerpc-processor"))
 }
 ```
 
-### Flutter
+### Flutter（`native_rpc_flutter`）
 
-在 `pubspec.yaml` 中添加：
+在 `pubspec.yaml` 中通过本地 `path` 添加依赖：
 
 ```yaml
 dependencies:
   native_rpc_flutter:
-    git:
-      url: https://github.com/FeliksLv01/NativeRPC.git
-      path: connections/flutter/native_rpc_flutter
+    path: path/to/NativeRPC/connections/flutter/native_rpc_flutter
 ```
 
-## 协议
+- **iOS**：通过 Flutter SwiftPM 插件（`connections/flutter/native_rpc_flutter/ios/native_rpc_flutter/Package.swift`）以相对路径 `../../../../..` 直接依赖本地仓库根目录的 `NativeRPCKit`。
+- **Android**：在宿主工程 `android/settings.gradle.kts` 中引入 `:nativerpc-sdk`（指向 `path/to/NativeRPC/sdk/android`；使用 KSP 自动注册时一并引入 `:nativerpc-processor`，指向 `path/to/NativeRPC/sdk/android/processor`），可参考 `connections/flutter/native_rpc_flutter/example/android/settings.gradle.kts`。
 
-NativeRPC 使用 **简化的 JSON-RPC 2.0** 协议（不带 `jsonrpc` 字段）。
+在本地验证 Flutter 插件：
 
-### 请求（方法调用）
-
-```json
-{
-  "id": "1",
-  "method": "counter.increment",
-  "params": {"step": 1}
-}
+```bash
+cd connections/flutter/native_rpc_flutter
+flutter pub get
+flutter analyze
+flutter test
 ```
 
-### 响应（成功）
+### Web（`@nativerpc/web`）
 
-```json
-{
-  "id": "1",
-  "result": 42
-}
+`@nativerpc/web` 尚未发布到 npm，位于本仓库根目录的 pnpm workspace（`pnpm-workspace.yaml` -> `connections/web`）中。在本地仓库根目录安装依赖、构建并验证：
+
+```bash
+pnpm install
+pnpm --filter @nativerpc/web build
+pnpm --filter @nativerpc/web test
+pnpm --filter web-counter build
 ```
 
-### 响应（错误）
+- **在 pnpm workspace 内使用**（参考 `examples/web-counter/package.json`）：配置 `"@nativerpc/web": "workspace:*"`。
+- **在独立本地 Web 项目中使用**：先在仓库内执行 `pnpm --filter @nativerpc/web build` 生成 `connections/web/dist/`，再在业务项目的 `package.json` 中通过 `"@nativerpc/web": "file:path/to/NativeRPC/connections/web"` 引入。
 
-```json
-{
-  "id": "1",
-  "error": {
-    "code": -32601,
-    "message": "Method not found",
-    "data": {}
-  }
-}
-```
+## 快速上手
 
-### 通知（事件，无 id）
-
-```json
-{
-  "method": "counter.countChanged",
-  "params": {"count": 42}
-}
-```
-
-## 使用示例
-
-### Flutter 与 MethodChannel
-
-**Dart (Flutter 应用)：**
-
-```dart
-import 'package:native_rpc_flutter/native_rpc_flutter.dart';
-
-// 调用方法（首次使用时自动初始化）
-final value = await NativeRPC.call<int>('counter.increment');
-print('新计数: $value');
-
-// 带参数
-final sum = await NativeRPC.call<int>('math.add', {'a': 1, 'b': 2});
-
-// 监听事件
-NativeRPC.on('counter.countChanged', (data) {
-  print('计数已更改: ${data["count"]}');
-});
-
-// 移除监听器
-NativeRPC.off('counter.countChanged', myHandler);
-```
-
-**Swift (iOS)：**
+### 1. iOS 服务定义（Swift + Macro）
 
 ```swift
 import NativeRPCKit
 
-class CounterService: NativeRPCService {
+struct AddParams: Codable, Sendable {
+    let value: Int
+}
+
+@RPCServiceRegister("counter")
+final class CounterService: NativeRPCService {
     private var count = 0
 
     @ServiceDefinitionBuilder
     override func definition() -> ServiceDefinitionContainer {
-        Name("counter")
-        
-        Function("increment") { [weak self] () -> Int in
-            guard let self else { return 0 }
+        Function("increment") { () -> Int in
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count
         }
-        
+
+        AsyncFunction("add") { (params: AddParams) async throws -> Int in
+            self.count += params.value
+            self.emit("countChanged", data: ["count": self.count])
+            return self.count
+        }
+
         Events("countChanged")
     }
 }
 
-// 在 AppDelegate.swift 中
-let host = NativeRPCHost()
-host.register(CounterService())
-
-let connection = FlutterMethodChannelConnection(channelName: "native_rpc")
-host.addConnection(connection)
+// 启动时自动扫描注册：
+NativeRPCServiceCenter.shared.autoScan()
 ```
 
-**Kotlin (Android)：**
+### 2. Android 服务定义（Kotlin + KSP）
 
 ```kotlin
-import com.itoken.team.nativerpc.core.*
-import com.itoken.team.nativerpc.dsl.*
+package com.example.app
 
+import com.nativerpc.core.NativeRPCContext
+import com.nativerpc.core.NativeRPCService
+import com.nativerpc.core.RPCServiceRegister
+import com.nativerpc.core.RPCServiceRegistryRoot
+import com.nativerpc.dsl.serviceDefinition
+import com.nativerpc.generated.NativeRPCGeneratedServiceRegistry
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class AddParams(val value: Int)
+
+@RPCServiceRegister("counter")
 class CounterService : NativeRPCService() {
     private var count = 0
 
     override fun definition() = serviceDefinition {
-        Name("counter")
-        
-        Function0<Int>("increment") {
+        Function<Int>("increment") {
             count++
             emit("countChanged", mapOf("count" to count))
             count
         }
-        
+        AsyncFunction<AddParams, Int>("add") { params ->
+            count += params.value
+            emit("countChanged", mapOf("count" to count))
+            count
+        }
         Events("countChanged")
     }
 }
 
-// 在 MainActivity.kt 中
-val host = NativeRPCHost()
-host.register(CounterService())
-
-val connection = FlutterMethodChannelConnection(channelName = "native_rpc")
-host.addConnection(connection)
-```
-
-### 独立 iOS SDK（无 Flutter）
-
-```swift
-import NativeRPCKit
-
-// 创建自定义连接（例如 WebSocket）
-class MyWebSocketConnection: NativeRPCConnection {
-    func send(_ message: String) {
-        // 通过 WebSocket 发送 JSON 消息
+@RPCServiceRegistryRoot
+class AppRegistry {
+    fun init() {
+        NativeRPCGeneratedServiceRegistry.registerAll()
     }
-    
-    // 接收数据时调用 onMessage()
 }
-
-let host = NativeRPCHost()
-host.register(CounterService())
-
-let connection = MyWebSocketConnection()
-host.addConnection(connection)
 ```
 
-### 独立 Android SDK（无 Flutter）
+### 3. Flutter 调用（Dart）
 
-```kotlin
-import com.itoken.team.nativerpc.core.*
-import com.itoken.team.nativerpc.connection.*
+```dart
+import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
-// 创建自定义连接
-class MyWebSocketConnection : NativeRPCConnection() {
-    override fun send(message: String) {
-        // 通过 WebSocket 发送 JSON 消息
-    }
-    
-    // 接收数据时调用 onMessage()
-}
+final next = await NativeRPC.call<int>('counter.increment');
 
-val host = NativeRPCHost()
-host.register(CounterService())
+final sub = NativeRPCClient.shared.events('counter.countChanged').listen((data) {
+  print('Count changed: $data');
+});
 
-val connection = MyWebSocketConnection()
-host.addConnection(connection)
+await sub.cancel();
+await NativeRPCClient.shared.dispose();
 ```
 
-## 代码生成
+### 4. WebView 调用（TypeScript）
 
-从 TypeScript 接口生成类型安全的客户端：
+```typescript
+import { NativeRPC } from '@nativerpc/web';
+
+await NativeRPC.ready();
+const count = await NativeRPC.call<number>('counter.increment');
+NativeRPC.on('counter.countChanged', (data) => console.log(data));
+```
+
+## 契约代码生成
 
 ```bash
 cd codegen
-npm install
-npm run generate -- generate --config examples/config.json
+pnpm install
+pnpm run build
+node bin/native-rpc-codegen.js generate --config examples/config.json
+node bin/native-rpc-codegen.js check --config examples/config.json
 ```
 
-详情请参阅 [codegen/README.md](codegen/README.md)。
-
-## 错误码（JSON-RPC 2.0 标准）
-
-| 代码 | 名称 | 描述 |
-|------|------|------|
-| -32700 | Parse error | 无效的 JSON |
-| -32600 | Invalid Request | 无效的请求对象 |
-| -32601 | Method not found | 方法不存在 |
-| -32602 | Invalid params | 无效的参数 |
-| -32603 | Internal error | 内部错误 |
-| -32001 | Service not found | 服务不存在 |
-| -32002 | Event not found | 事件不存在 |
-| -32003 | Timeout | 请求超时 |
-| -32004 | Connection error | 连接失败 |
-
-## 项目结构
-
-```
-NativeRPC/
-├── sdk/                             # 独立的原生 SDK
-│   ├── ios/                        # Swift SDK (NativeRPCKit)
-│   └── android/                    # Kotlin SDK
-│
-├── connections/                     # 连接层实现
-│   └── flutter/
-│       └── native_rpc_flutter/     # Flutter 插件
-│
-├── codegen/                         # TypeScript 代码生成器
-│   ├── src/                        # 生成器源代码
-│   ├── templates/                  # Mustache 模板
-│   └── examples/                   # 示例配置
-│
-├── examples/
-│   └── flutter_counter/            # Flutter 示例应用
-│
-├── docs/                            # 文档
-├── Package.swift                    # SPM 包（根目录）
-└── NativeRPCKit.podspec            # CocoaPods 规范（根目录）
-```
-
-## 设计原则
-
-1. **协议优先**：消息格式是与语言无关的 JSON（简化的 JSON-RPC 2.0）
-2. **SDK 隔离**：iOS 和 Android SDK 零 Flutter 依赖
-3. **可插拔连接**：连接层被抽象化（MethodChannel、WebSocket 等）
-4. **单通道**：每个主机的所有 RPC 调用共享一个连接/通道
-5. **类型安全**：生成器从 TypeScript 接口生成类型安全的代码
-6. **声明式 DSL**：使用简单、可读的语法定义服务
+完整契约语法与 CLI 参数见 [codegen/README.md](codegen/README.md) 与 [codegen/README.zh-CN.md](codegen/README.zh-CN.md)。
 
 ## 许可证
 
-MIT
+MIT，详见 [LICENSE](LICENSE)。

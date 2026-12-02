@@ -1,3 +1,7 @@
 packages:
   - 'connections/web'
   - 'examples/web-counter'
+  - 'codegen'
+
+allowBuilds:
+  esbuild: true

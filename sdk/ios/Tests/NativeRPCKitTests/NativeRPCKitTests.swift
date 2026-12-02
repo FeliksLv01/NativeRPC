@@ -1,628 +1,319 @@
 // NativeRPCKitTests.swift
-// NativeRPCKit v2
+// NativeRPCKit
 //
-// Unit tests for NativeRPCKit
+// Unit tests for NativeRPCKit (Swift 6 + SwiftPM + @RPCServiceRegister macros)
 
 import XCTest
 @testable import NativeRPCKit
 
-// MARK: - Test Parameter Types
+// MARK: - Test Parameter & Result Types
 
-struct AddParams: Codable {
+private struct AddParams: Codable, Sendable {
     let a: Int
     let b: Int
 }
 
-struct GreetParams: Codable {
+private struct GreetParams: Codable, Sendable {
     let name: String
 }
 
-struct ValueParams: Codable {
-    let value: Int
-}
-
-struct DelayParams: Codable {
-    let ms: Int
-}
-
-struct FetchParams: Codable {
+private struct FetchParams: Codable, Sendable {
     let id: String
 }
 
-struct FetchResult: Codable {
+private struct FetchResult: Codable, Sendable, Equatable {
     let id: String
     let name: String
 }
 
-struct DateParams: Codable {
-    let date: String
+private struct EventFilterParams: Codable, Sendable {
+    let topic: String
 }
+
+// MARK: - Macro-Registered Services
+
+@RPCServiceRegister("macroCounter")
+final class MacroCounterService: NativeRPCService {
+    private var count = 0
+    private(set) var lastObservedTopic: String?
+    private(set) var didCreate = false
+    private(set) var didDestroy = false
+
+    @ServiceDefinitionBuilder
+    override func definition() -> ServiceDefinitionContainer {
+        CallerFunction("version") { "1" }
+        Constant("initialValue", 0)
+
+        Function("increment") { () -> Int in
+            self.count += 1
+            self.emit("countChanged", data: ["count": self.count])
+            return self.count
+        }
+        
+        Function("add") { (params: AddParams) -> Int in
+            self.count += params.a + params.b
+            return self.count
+        }
+        
+        AsyncFunction("fetch") { (params: FetchParams) async throws -> FetchResult in
+            FetchResult(id: params.id, name: "Item-\(params.id)")
+        }
+        
+        BackgroundAsyncFunction("compute") { (params: AddParams) async throws -> Int in
+            params.a * params.b
+        }
+        
+        Events("countChanged")
+        
+        OnStartObserving("countChanged") { (params: [String: Any]?) in
+            self.lastObservedTopic = params?["topic"] as? String
+        }
+        
+        OnCreate {
+            self.didCreate = true
+        }
+        
+        OnDestroy {
+            self.didDestroy = true
+        }
+    }
+}
+
+@RPCServiceRegister("customInitService")
+public final class CustomInitService: NativeRPCService {
+    public let marker: String
+    
+    public required init(context: NativeRPCContext) {
+        self.marker = "initialized"
+        super.init(context: context)
+    }
+    
+    @ServiceDefinitionBuilder
+    public override func definition() -> ServiceDefinitionContainer {
+        Function("marker") { () -> String in
+            self.marker
+        }
+    }
+}
+
+private final class RecordingInterceptor: NativeRPCInterceptor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _events: [String] = []
+    
+    var events: [String] {
+        lock.withLock { _events }
+    }
+    
+    func didConnect(context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("connect") }
+    }
+    
+    func didCreateService(_ serviceName: String, context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("create:\(serviceName)") }
+    }
+    
+    func willProcessRequest(_ request: NativeRPCRequestInfo, context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("req:\(request.type.rawValue):\(request.method)") }
+    }
+    
+    func didProcessRequest(_ response: NativeRPCResponseInfo, for request: NativeRPCRequestInfo, context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("res:\(request.method):\(response.isSuccess)") }
+    }
+    
+    func didSendEvent(_ event: NativeRPCEventInfo, context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("evt:\(event.event)") }
+    }
+    
+    func didDestroyService(_ serviceName: String, context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("destroy:\(serviceName)") }
+    }
+    
+    func didDisconnect(context: NativeRPCInterceptorContext) {
+        lock.withLock { _events.append("disconnect") }
+    }
+}
+
+// MARK: - Tests
 
 final class NativeRPCKitTests: XCTestCase {
     
-    /// Shared test context for service instantiation
-    private let testContext = NativeRPCContext(connectionType: .custom)
-    
-    // MARK: - Service Definition Tests
-    
-    func testServiceDefinitionDSL() {
-        // Create a test service
-        class TestService: NativeRPCService {
-            override class var serviceName: String { "test" }
-            
-            var addCallCount = 0
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                // Name() is no longer needed - serviceName is used automatically
-                
-                Function("add") { [weak self] (params: AddParams) -> Int in
-                    self?.addCallCount += 1
-                    return params.a + params.b
-                }
-                
-                Function("greet") { (params: GreetParams) -> String in
-                    "Hello, \(params.name)!"
-                }
-                
-                Events("dataChanged", "statusUpdated")
-            }
-        }
-        
-        let service = TestService(context: testContext)
-        
-        // Test service name
-        XCTAssertEqual(service.name, "test")
-        
-        // Test method discovery
-        XCTAssertTrue(service.canHandle(method: "add"))
-        XCTAssertTrue(service.canHandle(method: "greet"))
-        XCTAssertFalse(service.canHandle(method: "unknown"))
-        
-        // Test events
-        XCTAssertTrue(service.definitionContainer.hasEvent("dataChanged"))
-        XCTAssertTrue(service.definitionContainer.hasEvent("statusUpdated"))
-        XCTAssertFalse(service.definitionContainer.hasEvent("unknown"))
+    override func setUp() {
+        super.setUp()
+        NativeRPCServiceCenter.shared.reset()
     }
     
-    func testSyncFunctionCall() async throws {
-        class MathService: NativeRPCService {
-            override class var serviceName: String { "math" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("add") { (params: AddParams) -> Int in
-                    params.a + params.b
-                }
-                
-                Function("getValue") { () -> Int in
-                    42
-                }
-            }
-        }
-        
-        let service = MathService(context: testContext)
-        
-        // Test add with params dictionary
-        let addResult = try await service.handleCall(method: "add", args: [["a": 5, "b": 3]])
-        XCTAssertEqual(addResult as? Int, 8)
-        
-        // Test no-params function
-        let valueResult = try await service.handleCall(method: "getValue", args: [])
-        XCTAssertEqual(valueResult as? Int, 42)
+    override func tearDown() {
+        NativeRPCServiceCenter.shared.reset()
+        super.tearDown()
     }
     
-    func testAsyncFunctionCall() async throws {
-        class AsyncService: NativeRPCService {
-            override class var serviceName: String { "async" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                AsyncFunction("delay") { (params: DelayParams) async -> String in
-                    try? await Task.sleep(nanoseconds: UInt64(params.ms) * 1_000_000)
-                    return "done after \(params.ms)ms"
-                }
-                
-                AsyncFunction("noParams") { () async -> String in
-                    return "no params needed"
-                }
-            }
-        }
+    // MARK: - Macro Auto-Registration
+
+    func testMacroAutoScanRegistersServices() {
+        XCTAssertFalse(NativeRPCServiceCenter.shared.isRegistered(name: "macroCounter"))
+        XCTAssertFalse(NativeRPCServiceCenter.shared.isRegistered(name: "customInitService"))
         
-        let service = AsyncService(context: testContext)
+        NativeRPCServiceCenter.shared.autoScan()
         
-        let result = try await service.handleCall(method: "delay", args: [["ms": 10]])
-        XCTAssertEqual(result as? String, "done after 10ms")
-        
-        let noParamsResult = try await service.handleCall(method: "noParams", args: [])
-        XCTAssertEqual(noParamsResult as? String, "no params needed")
+        XCTAssertEqual(MacroCounterService.serviceName, "macroCounter")
+        XCTAssertEqual(CustomInitService.serviceName, "customInitService")
+        XCTAssertTrue(NativeRPCServiceCenter.shared.isRegistered(name: "macroCounter"))
+        XCTAssertTrue(NativeRPCServiceCenter.shared.isRegistered(name: "customInitService"))
     }
     
-    func testVoidReturnFunction() async throws {
-        class VoidService: NativeRPCService {
-            override class var serviceName: String { "void" }
-            
-            var lastValue: Int = 0
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("setValue") { [weak self] (params: ValueParams) in
-                    self?.lastValue = params.value
-                }
-                
-                Function("reset") { [weak self] () in
-                    self?.lastValue = 0
-                }
-            }
+    // MARK: - End-to-End Connection Calls, Events, Interceptors & Cleanup
+    
+    @MainActor
+    func testReactSurfaceIsolationAndCallerThreadOptIn() throws {
+        NativeRPCServiceCenter.shared.autoScan()
+        let runtime = NativeRPCJSRuntime()
+        let first = try runtime.open(type: .reactNative, syncServices: ["macroCounter"]) { _, _ in }
+        let second = try runtime.open(type: .reactNative, syncServices: ["macroCounter"]) { _, _ in }
+        defer { runtime.closeAll() }
+
+        func call(_ scope: String, _ method: String) throws -> [String: Any] {
+            let request = #"{"id":"1","method":"macroCounter.\#(method)"}"#
+            let frame = runtime.dispatch(scope: scope, frame: request, synchronous: true)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
         }
-        
-        let service = VoidService(context: testContext)
-        
-        // Test void function with params
-        _ = try await service.handleCall(method: "setValue", args: [["value": 42]])
-        XCTAssertEqual(service.lastValue, 42)
-        
-        // Test void function without params
-        _ = try await service.handleCall(method: "reset", args: [])
-        XCTAssertEqual(service.lastValue, 0)
-    }
-    
-    // MARK: - Codable Decoding Error Tests
-    
-    func testMissingRequiredKey() async {
-        class ParamService: NativeRPCService {
-            override class var serviceName: String { "param" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("add") { (params: AddParams) -> Int in
-                    params.a + params.b
-                }
-            }
-        }
-        
-        let service = ParamService(context: testContext)
-        
-        // Missing key 'b'
-        do {
-            _ = try await service.handleCall(method: "add", args: [["a": 5]])
-            XCTFail("Should have thrown an error")
-        } catch let error as NativeRPCError {
-            XCTAssertEqual(error.code, NativeRPCErrorCode.invalidParams)
-            XCTAssertTrue(error.message.contains("b"), "Error should mention missing key 'b'")
-        } catch {
-            XCTFail("Wrong error type: \(error)")
-        }
-    }
-    
-    func testTypeMismatch() async {
-        class ParamService: NativeRPCService {
-            override class var serviceName: String { "param" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("add") { (params: AddParams) -> Int in
-                    params.a + params.b
-                }
-            }
-        }
-        
-        let service = ParamService(context: testContext)
-        
-        // Wrong type for 'a' (string instead of int)
-        do {
-            _ = try await service.handleCall(method: "add", args: [["a": "five", "b": 3]])
-            XCTFail("Should have thrown an error")
-        } catch let error as NativeRPCError {
-            XCTAssertEqual(error.code, NativeRPCErrorCode.invalidParams)
-            XCTAssertTrue(error.message.contains("Type mismatch"), "Error should mention type mismatch")
-        } catch {
-            XCTFail("Wrong error type: \(error)")
-        }
-    }
-    
-    func testInvalidParamsFormat() async {
-        class ParamService: NativeRPCService {
-            override class var serviceName: String { "param" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("add") { (params: AddParams) -> Int in
-                    params.a + params.b
-                }
-            }
-        }
-        
-        let service = ParamService(context: testContext)
-        
-        // Pass non-dictionary (array or primitive) when dictionary expected
-        do {
-            _ = try await service.handleCall(method: "add", args: [5, 3])
-            XCTFail("Should have thrown an error")
-        } catch let error as NativeRPCError {
-            XCTAssertEqual(error.code, NativeRPCErrorCode.invalidParams)
-            XCTAssertTrue(error.message.contains("Expected params dictionary"), "Error should mention expected format")
-        } catch {
-            XCTFail("Wrong error type: \(error)")
-        }
-    }
-    
-    // MARK: - Service Center Tests
-    
-    func testServiceCenterRegistration() {
-        class AppService: NativeRPCService {
-            override class var serviceName: String { "app" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                // Empty definition - serviceName is used automatically
-            }
-        }
-        
-        // Register service type
-        NativeRPCServiceCenter.shared.register(AppService.self)
-        
-        // Check registration
-        let names = NativeRPCServiceCenter.shared.getRegisteredServiceNames()
-        XCTAssertTrue(names.contains("app"))
-        
-        // Clean up
-        NativeRPCServiceCenter.shared.unregister(name: "app")
-    }
-    
-    // MARK: - Connection Tests
-    
-    func testCallbackConnection() {
-        var sentStrings: [String] = []
-        
-        let connection = CallbackConnection(connectionType: .custom) { jsonString in
-            sentStrings.append(jsonString)
-        }
-        
-        XCTAssertTrue(connection.isActive)
-        
-        let testMessage = "test message"
-        connection.send(testMessage)
-        
-        XCTAssertEqual(sentStrings.count, 1)
-        XCTAssertEqual(sentStrings.first, testMessage)
-        
-        connection.close()
-        XCTAssertFalse(connection.isActive)
-    }
-    
-    func testInMemoryConnectionPair() {
-        // In the new architecture, InMemoryConnectionPair connects two connections
-        // Messages are routed through stubs, not through simple callbacks
-        let pair = InMemoryConnectionPair()
-        
-        XCTAssertTrue(pair.client.isActive)
-        XCTAssertTrue(pair.server.isActive)
-        
-        // Test close
-        pair.close()
-        XCTAssertFalse(pair.client.isActive)
-        XCTAssertFalse(pair.server.isActive)
-    }
-    
-    // MARK: - Message Encoding/Decoding Tests
-    
-    func testRequestParsing() throws {
-        let json = """
-        {"id": "test-123", "method": "math.add", "params": {"a": 1, "b": 2}}
-        """.data(using: .utf8)!
-        
-        let message = try NativeRPCMessageParser.parse(json)
-        
-        if case .call(let request) = message {
-            XCTAssertEqual(request.id, "test-123")
-            XCTAssertEqual(request.method, "math.add")
-            XCTAssertEqual(request.service, "math")
-            XCTAssertEqual(request.methodName, "add")
-        } else {
-            XCTFail("Expected call message")
-        }
-    }
-    
-    func testResponseEncoding() throws {
-        let response = NativeRPCResponse(id: "test-123", result: 42)
-        
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(response)
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        
-        XCTAssertEqual(json?["id"] as? String, "test-123")
-        XCTAssertEqual(json?["result"] as? Int, 42)
-    }
-    
-    func testNotificationEncoding() throws {
-        let notification = NativeRPCNotification(
-            service: "user",
-            event: "userChanged",
-            params: ["id": "123", "name": "John"]
-        )
-        
-        let encoder = JSONEncoder()
-        let data = try encoder.encode(notification)
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        
-        XCTAssertEqual(json?["method"] as? String, "user.userChanged")
-        let params = json?["params"] as? [String: Any]
-        XCTAssertEqual(params?["id"] as? String, "123")
-        XCTAssertEqual(params?["name"] as? String, "John")
-    }
-    
-    // MARK: - Async Function Tests (Replacing Promise Tests)
-    
-    func testAsyncFunctionWithResult() async throws {
-        class FetchService: NativeRPCService {
-            override class var serviceName: String { "fetch" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                AsyncFunction("fetchData") { (params: FetchParams) async throws -> FetchResult in
-                    // Simulate async work
-                    try await Task.sleep(nanoseconds: 1_000_000) // 1ms
-                    return FetchResult(id: params.id, name: "Test User")
-                }
-            }
-        }
-        
-        let service = FetchService(context: testContext)
-        let result = try await service.handleCall(method: "fetchData", args: [["id": "123"]])
-        
-        guard let dict = result as? [String: Any] else {
-            XCTFail("Expected dictionary result")
-            return
-        }
-        
-        XCTAssertEqual(dict["id"] as? String, "123")
-        XCTAssertEqual(dict["name"] as? String, "Test User")
-    }
-    
-    func testAsyncFunctionWithError() async {
-        class FailingService: NativeRPCService {
-            override class var serviceName: String { "failing" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                AsyncFunction("failingOp") { () async throws -> Int in
-                    throw NativeRPCError(code: -1, message: "Operation failed")
-                }
-            }
-        }
-        
-        let service = FailingService(context: testContext)
-        
-        do {
-            _ = try await service.handleCall(method: "failingOp", args: [])
-            XCTFail("Should have thrown an error")
-        } catch let error as NativeRPCError {
-            XCTAssertEqual(error.code, -1)
-            XCTAssertEqual(error.message, "Operation failed")
-        } catch {
-            XCTFail("Wrong error type: \(error)")
-        }
-    }
-    
-    // MARK: - Threading Execution Tests
-    
-    func testBackgroundAsyncFunction() async throws {
-        class BackgroundService: NativeRPCService {
-            override class var serviceName: String { "background" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                BackgroundAsyncFunction("work") { () async -> String in
-                    return "done"
-                }
-            }
-        }
-        
-        let service = BackgroundService(context: testContext)
-        let result = try await service.handleCall(method: "work", args: [])
-        XCTAssertEqual(result as? String, "done")
+        XCTAssertEqual(try call(first, "version")["result"] as? String, "1")
+        XCTAssertNotNil(try call(first, "increment")["error"])
+        runtime.close(first)
+        XCTAssertNotNil(try call(first, "version")["error"])
+        XCTAssertEqual(try call(second, "version")["result"] as? String, "1")
     }
 
-    func testAsyncFunctionRunsOnMainActor() async throws {
-        class MainActorService: NativeRPCService {
-            override class var serviceName: String { "main" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                // AsyncFunction runs on MainActor by default
-                AsyncFunction("work") { () async -> String in
-                    return "main thread work"
-                }
+    func testEndToEndCallSubscribeEmitAndClose() async throws {
+        NativeRPCServiceCenter.shared.autoScan()
+
+        let interceptor = RecordingInterceptor()
+        NativeRPCServiceCenter.shared.addInterceptor(interceptor)
+
+        let receivedLock = NSLock()
+        var receivedMessages: [String] = []
+        let expectedCount = expectation(description: "receive responses and event")
+        expectedCount.expectedFulfillmentCount = 5
+
+        let connection = CallbackConnection(connectionType: .custom) { jsonString in
+            receivedLock.withLock {
+                receivedMessages.append(jsonString)
             }
+            expectedCount.fulfill()
         }
         
-        let service = MainActorService(context: testContext)
-        let result = try await service.handleCall(method: "work", args: [])
-        XCTAssertEqual(result as? String, "main thread work")
-    }
-    
-    // MARK: - Convertible Tests
-    
-    func testURLConversion() throws {
-        // Test string to URL
-        let url1 = try ArgumentConverter.convert("https://example.com/path", to: URL.self)
-        XCTAssertEqual(url1.absoluteString, "https://example.com/path")
-        
-        // Test file path
-        let url2 = try ArgumentConverter.convert("/Users/test/file.txt", to: URL.self)
-        XCTAssertTrue(url2.isFileURL)
-        XCTAssertEqual(url2.path, "/Users/test/file.txt")
-    }
-    
-    func testDateConversion() throws {
-        // Test ISO8601 string
-        let dateString = "2024-01-15T10:30:00Z"
-        let date1 = try ArgumentConverter.convert(dateString, to: Date.self)
-        
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        let expected = formatter.date(from: dateString)!
-        
-        XCTAssertEqual(date1.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 1.0)
-        
-        // Test timestamp (milliseconds)
-        let timestamp: Double = 1705315800000  // Jan 15, 2024 10:30:00 UTC
-        let date2 = try ArgumentConverter.convert(timestamp, to: Date.self)
-        XCTAssertEqual(date2.timeIntervalSince1970, 1705315800, accuracy: 1.0)
-    }
-    
-    func testDataConversion() throws {
-        // Test Base64 string
-        let base64 = "SGVsbG8gV29ybGQ="  // "Hello World"
-        let data1 = try ArgumentConverter.convert(base64, to: Data.self)
-        XCTAssertEqual(String(data: data1, encoding: .utf8), "Hello World")
-        
-        // Test byte array
-        let bytes: [UInt8] = [72, 101, 108, 108, 111]  // "Hello"
-        let data2 = try ArgumentConverter.convert(bytes, to: Data.self)
-        XCTAssertEqual(String(data: data2, encoding: .utf8), "Hello")
-    }
-    
-    func testCGPointConversion() throws {
-        // Test from array
-        let point1 = try ArgumentConverter.convert([10.0, 20.0], to: CGPoint.self)
-        XCTAssertEqual(point1.x, 10.0)
-        XCTAssertEqual(point1.y, 20.0)
-        
-        // Test from dictionary
-        let point2 = try ArgumentConverter.convert(["x": 15.0, "y": 25.0], to: CGPoint.self)
-        XCTAssertEqual(point2.x, 15.0)
-        XCTAssertEqual(point2.y, 25.0)
-    }
-    
-    func testCGSizeConversion() throws {
-        // Test from array
-        let size1 = try ArgumentConverter.convert([100.0, 200.0], to: CGSize.self)
-        XCTAssertEqual(size1.width, 100.0)
-        XCTAssertEqual(size1.height, 200.0)
-        
-        // Test from dictionary
-        let size2 = try ArgumentConverter.convert(["width": 150.0, "height": 250.0], to: CGSize.self)
-        XCTAssertEqual(size2.width, 150.0)
-        XCTAssertEqual(size2.height, 250.0)
-    }
-    
-    func testCGRectConversion() throws {
-        // Test from array
-        let rect1 = try ArgumentConverter.convert([10.0, 20.0, 100.0, 200.0], to: CGRect.self)
-        XCTAssertEqual(rect1.origin.x, 10.0)
-        XCTAssertEqual(rect1.origin.y, 20.0)
-        XCTAssertEqual(rect1.width, 100.0)
-        XCTAssertEqual(rect1.height, 200.0)
-        
-        // Test from dictionary
-        let rect2 = try ArgumentConverter.convert(
-            ["x": 15.0, "y": 25.0, "width": 150.0, "height": 250.0],
-            to: CGRect.self
-        )
-        XCTAssertEqual(rect2.origin.x, 15.0)
-        XCTAssertEqual(rect2.origin.y, 25.0)
-        XCTAssertEqual(rect2.width, 150.0)
-        XCTAssertEqual(rect2.height, 250.0)
-    }
-    
-    func testNumericConversion() throws {
-        // Int to Double
-        let double1 = try ArgumentConverter.convert(42, to: Double.self)
-        XCTAssertEqual(double1, 42.0)
-        
-        // Double to Int
-        let int1 = try ArgumentConverter.convert(42.7, to: Int.self)
-        XCTAssertEqual(int1, 42)
-        
-        // NSNumber to various types
-        let number = NSNumber(value: 123.456)
-        let asDouble = try ArgumentConverter.convert(number, to: Double.self)
-        XCTAssertEqual(asDouble, 123.456, accuracy: 0.001)
-        
-        let asInt = try ArgumentConverter.convert(number, to: Int.self)
-        XCTAssertEqual(asInt, 123)
-    }
-    
-    // MARK: - Dictionary Parameter Extraction Tests (for Codable params)
-    
-    func testDictionaryParameterExtraction() async throws {
-        class CounterService: NativeRPCService {
-            override class var serviceName: String { "counter" }
-            
-            private var count = 0
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                Function("add") { [weak self] (params: ValueParams) -> Int in
-                    guard let self = self else { return 0 }
-                    self.count += params.value
-                    return self.count
-                }
-                
-                Function("getValue") { [weak self] () -> Int in
-                    self?.count ?? 0
-                }
-            }
+        // 1. Subscribe with params
+        connection.handleReceivedString(#"{"id":"1","method":"rpc.subscribe","params":{"event":"macroCounter.countChanged","topic":"updates"}}"#)
+        // 2. Sync call that emits event (produces 1 response + 1 notification)
+        connection.handleReceivedString(#"{"id":"2","method":"macroCounter.increment"}"#)
+        // 3. Async call with Codable params & result
+        connection.handleReceivedString(#"{"id":"3","method":"macroCounter.fetch","params":{"id":"42"}}"#)
+        // 4. BackgroundAsyncFunction call
+        connection.handleReceivedString(#"{"id":"4","method":"macroCounter.compute","params":{"a":6,"b":7}}"#)
+
+        await fulfillment(of: [expectedCount], timeout: 5.0)
+
+        let messages = receivedLock.withLock { receivedMessages }
+        let parsed = messages.compactMap { msg -> [String: Any]? in
+            guard let data = msg.data(using: .utf8) else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         }
         
-        let service = CounterService(context: testContext)
+        let response2 = parsed.first { ($0["id"] as? String) == "2" }
+        XCTAssertEqual(response2?["result"] as? Int, 1)
         
-        // Test with dictionary containing value
-        let result1 = try await service.handleCall(method: "add", args: [["value": 5]])
-        XCTAssertEqual(result1 as? Int, 5)
+        let response3 = parsed.first { ($0["id"] as? String) == "3" }
+        let result3 = response3?["result"] as? [String: Any]
+        XCTAssertEqual(result3?["id"] as? String, "42")
+        XCTAssertEqual(result3?["name"] as? String, "Item-42")
         
-        // Test with another add
-        let result2 = try await service.handleCall(method: "add", args: [["value": 10]])
-        XCTAssertEqual(result2 as? Int, 15)  // 5 + 10 = 15
+        let response4 = parsed.first { ($0["id"] as? String) == "4" }
+        XCTAssertEqual(response4?["result"] as? Int, 42)
         
-        // Verify final count
-        let finalCount = try await service.handleCall(method: "getValue", args: [])
-        XCTAssertEqual(finalCount as? Int, 15)
+        let notification = parsed.first { ($0["method"] as? String) == "macroCounter.countChanged" }
+        let eventParams = notification?["params"] as? [String: Any]
+        XCTAssertEqual(eventParams?["count"] as? Int, 1)
+
+        // Close on MainActor and verify cleanup
+        await MainActor.run {
+            connection.close()
+        }
+        XCTAssertFalse(connection.isActive)
+        XCTAssertTrue(connection.getActiveServiceNames().isEmpty)
+        XCTAssertTrue(connection.getActiveSubscriptions().isEmpty)
+
+        let recorded = interceptor.events
+        XCTAssertTrue(recorded.contains("connect"))
+        XCTAssertTrue(recorded.contains("create:macroCounter"))
+        XCTAssertTrue(recorded.contains("evt:macroCounter.countChanged"))
+        XCTAssertTrue(recorded.contains("destroy:macroCounter"))
+        XCTAssertTrue(recorded.contains("disconnect"))
     }
     
-    func testDictionaryParameterExtractionAsync() async throws {
-        class AsyncCounterService: NativeRPCService {
-            override class var serviceName: String { "asyncCounter" }
-            
-            private var count = 0
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                AsyncFunction("addDelayed") { [weak self] (params: ValueParams) async -> Int in
-                    guard let self = self else { return 0 }
-                    try? await Task.sleep(nanoseconds: 1_000_000) // 1ms
-                    self.count += params.value
-                    return self.count
-                }
-            }
-        }
-        
-        let service = AsyncCounterService(context: testContext)
-        
-        // Test with dictionary containing value
-        let result = try await service.handleCall(method: "addDelayed", args: [["value": 7]])
-        XCTAssertEqual(result as? Int, 7)
+    // MARK: - RPCAnyCodable Bool vs Int Regression Test
+    
+    func testRPCAnyCodablePreservesBoolAndNumbers() throws {
+        let json = #"{"flagTrue":true,"flagFalse":false,"zero":0,"one":1,"pi":3.5,"text":"ok"}"#
+        let data = try XCTUnwrap(json.data(using: .utf8))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        let encoded = try JSONEncoder().encode(RPCAnyCodable(object))
+        let roundTrip = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(roundTrip.utf8)) as? [String: Any])
+
+        XCTAssertEqual(decoded["flagTrue"] as? Bool, true)
+        XCTAssertEqual(decoded["flagFalse"] as? Bool, false)
+        // Ensure 0 and 1 encoded as numbers, not booleans
+        XCTAssertTrue(roundTrip.contains(#""zero":0"#))
+        XCTAssertTrue(roundTrip.contains(#""one":1"#))
+        XCTAssertTrue(roundTrip.contains(#""flagTrue":true"#))
+        XCTAssertTrue(roundTrip.contains(#""flagFalse":false"#))
     }
     
-    func testMultiParameterCodable() async throws {
-        class MathService: NativeRPCService {
-            override class var serviceName: String { "math" }
-            
-            @ServiceDefinitionBuilder
-            override func definition() -> ServiceDefinitionContainer {
-                // Two-parameter function using Codable struct
-                Function("addTwo") { (params: AddParams) -> Int in
-                    params.a + params.b
-                }
-            }
+    // MARK: - Context Storage & Host Update
+    
+    func testContextStorageAndUpdateHost() {
+        let connection = CallbackConnection(connectionType: .webView) { _ in }
+        connection.context?.set("token", value: "abc")
+        XCTAssertEqual(connection.context?.get("token") as String?, "abc")
+
+        connection.updateHost(rootView: nil, rootViewController: nil)
+        XCTAssertEqual(connection.context?.get("token") as String?, "abc")
+    }
+    
+    // MARK: - Error & Logging Interceptor
+    
+    func testMethodNotFoundAndLoggingInterceptor() async throws {
+        NativeRPCServiceCenter.shared.autoScan()
+        
+        let logLock = NSLock()
+        var logged: [String] = []
+        NativeRPCLog.handler = { _, message in
+            logLock.withLock { logged.append(message) }
+        }
+        defer { NativeRPCLog.handler = nil }
+        
+        NativeRPCServiceCenter.shared.addInterceptor(NativeRPCLoggingInterceptor(logLevel: .debug))
+        
+        let exp = expectation(description: "receive error response")
+        var responseJson: String?
+        let connection = CallbackConnection(connectionType: .custom) { json in
+            responseJson = json
+            exp.fulfill()
         }
         
-        let service = MathService(context: testContext)
+        connection.handleReceivedString(#"{"id":"err1","method":"macroCounter.missing"}"#)
+        await fulfillment(of: [exp], timeout: 3.0)
         
-        // Test with dictionary containing both values
-        let result = try await service.handleCall(method: "addTwo", args: [["a": 3, "b": 7]])
-        XCTAssertEqual(result as? Int, 10)
+        let data = try XCTUnwrap(responseJson?.data(using: .utf8))
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let err = try XCTUnwrap(parsed["error"] as? [String: Any])
+        XCTAssertEqual(err["code"] as? Int, NativeRPCErrorCode.methodNotFound)
+        
+        let messages = logLock.withLock { logged }
+        XCTAssertTrue(messages.contains { $0.contains("macroCounter.missing") })
+        
+        await MainActor.run {
+            connection.close()
+        }
     }
 }

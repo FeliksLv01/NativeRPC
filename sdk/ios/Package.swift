@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version: 6.0
 
 import PackageDescription
 import CompilerPluginSupport
@@ -6,26 +6,22 @@ import CompilerPluginSupport
 let package = Package(
     name: "NativeRPCKit",
     platforms: [
-        .iOS(.v13),
-        .macOS(.v10_15),
-        .tvOS(.v13),
-        .watchOS(.v6)
+        .iOS(.v15),
+        .macOS(.v12),
+        .tvOS(.v15),
+        .watchOS(.v8)
     ],
     products: [
         .library(
             name: "NativeRPCKit",
             targets: ["NativeRPCKit"]
         ),
-        .executable(
-            name: "NativeRPCKitMacros",
-            targets: ["NativeRPCKitMacros"]
-        ),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-syntax.git", from: "602.0.0"),
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "600.0.0"),
     ],
     targets: [
-        .executableTarget(
+        .macro(
             name: "NativeRPCKitMacros",
             dependencies: [
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
@@ -37,18 +33,27 @@ let package = Package(
         ),
         .target(
             name: "NativeRPCKit",
-            dependencies: [],
+            dependencies: ["NativeRPCKitMacros"],
             path: "Sources/NativeRPCKit",
             swiftSettings: [
-                .enableExperimentalFeature("StrictConcurrency"),
                 .enableExperimentalFeature("SymbolLinkageMarkers"),
             ]
         ),
         .testTarget(
             name: "NativeRPCKitTests",
             dependencies: ["NativeRPCKit"],
-            path: "Tests/NativeRPCKitTests"
+            path: "Tests/NativeRPCKitTests",
+            swiftSettings: [
+                .enableExperimentalFeature("SymbolLinkageMarkers"),
+            ]
         ),
-    ],
-    swiftLanguageVersions: [.v5]
+        .testTarget(
+            name: "NativeRPCKitMacrosTests",
+            dependencies: [
+                "NativeRPCKitMacros",
+                .product(name: "SwiftSyntaxMacrosTestSupport", package: "swift-syntax"),
+            ],
+            path: "Tests/NativeRPCKitMacrosTests"
+        ),
+    ]
 )

@@ -5,36 +5,44 @@
 
 import Foundation
 
-/// Automatically registers all services marked with `@NativeRPCService` macro
+/// Automatically registers all services marked with `@RPCServiceRegister` macro
 /// to `NativeRPCServiceCenter`.
 ///
-/// Usage:
-/// ```swift
-/// // Call once at app startup (e.g., in AppDelegate or @main)
-/// NativeRPCServiceAutoRegistrar.registerAll()
-/// ```
-///
 /// The registrar scans the Mach-O `__DATA_CONST,__nrpc_service` section to find
-/// all services registered at compile time via the `@NativeRPCService` macro,
+/// all services registered at compile time via the `@RPCServiceRegister` macro,
 /// then registers them with `NativeRPCServiceCenter.shared`.
 enum NativeRPCServiceAutoRegistrar {
     
-    /// Uses Swift's `static let` dispatch_once semantics for thread-safe one-time initialization.
-    private static let _performRegistration: Void = {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var hasRegistered = false
+
+    /// Scans and registers all services marked with `@RPCServiceRegister`.
+    ///
+    /// This method is idempotent and thread-safe — calling it multiple times
+    /// after the first successful scan is a no-op until `NativeRPCServiceCenter.reset()`
+    /// is invoked in tests.
+    static func registerAll() {
+        let shouldScan: Bool = lock.withLock {
+            if hasRegistered {
+                return false
+            }
+            hasRegistered = true
+            return true
+        }
+        guard shouldScan else { return }
+
         let serviceTypes = NativeRPCServiceScanner.scan()
         for serviceType in serviceTypes {
             if let serviceClass = serviceType as? NativeRPCService.Type {
                 NativeRPCServiceCenter.shared.register(serviceClass)
             }
         }
-    }()
+    }
     
-    /// Scans and registers all services marked with `@NativeRPCService`.
-    ///
-    /// This method is idempotent - calling it multiple times has no effect
-    /// after the first successful registration. Thread-safe via Swift's
-    /// static let dispatch_once semantics.
-    static func registerAll() {
-        _ = _performRegistration
+    /// Resets the one-time scan flag (called by `NativeRPCServiceCenter.reset()`).
+    static func resetForTesting() {
+        lock.withLock {
+            hasRegistered = false
+        }
     }
 }

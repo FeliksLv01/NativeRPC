@@ -56,23 +56,57 @@ public func Function<Params: Decodable>(_ name: String, @_implicitSelfCapture _ 
     }
 }
 
+// MARK: - Functions safe for direct invocation on a JS caller thread
+
+public func CallerFunction<R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> R) -> SyncFunctionDefinition<VoidParams, R> {
+    let function = SyncFunctionDefinition<VoidParams, R>(name: name, argumentsCount: 0) { _ in try body() }
+    function.allowsCallerSync = true
+    return function.runInBackground()
+}
+
+/// Creates a synchronous function returning Void (no return value)
+public func CallerFunction(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> Void) -> SyncFunctionDefinition<VoidParams, VoidResult> {
+    let function = SyncFunctionDefinition<VoidParams, VoidResult>(name: name, argumentsCount: 0) { _ in
+        try body()
+        return VoidResult()
+    }
+    function.allowsCallerSync = true
+    return function.runInBackground()
+}
+
+/// Creates a synchronous function with Codable parameters
+public func CallerFunction<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> R) -> SyncFunctionDefinition<Params, R> {
+    let function = SyncFunctionDefinition(name: name, argumentsCount: 1, body: body)
+    function.allowsCallerSync = true
+    return function.runInBackground()
+}
+
+/// Creates a synchronous function with Codable parameters returning Void
+public func CallerFunction<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> Void) -> SyncFunctionDefinition<Params, VoidResult> {
+    let function = SyncFunctionDefinition<Params, VoidResult>(name: name, argumentsCount: 1) { params in
+        try body(params)
+        return VoidResult()
+    }
+    function.allowsCallerSync = true
+    return function.runInBackground()
+}
+
 // MARK: - Async Functions (Swift Concurrency, MainActor by default)
 
 /// Creates an asynchronous function with no parameters (Swift async/await)
 ///
 /// The body runs on MainActor by default for UI safety.
 /// Use `BackgroundAsyncFunction` for CPU-intensive operations that don't touch UI.
-public func AsyncFunction<R: Encodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @escaping () async throws -> R) -> AsyncFunctionDefinition<VoidParams, R> {
-    nonisolated(unsafe) let safeBody = body
-    return AsyncFunctionDefinition(name: name, argumentsCount: 0) { _ in
-        try await safeBody()
+public func AsyncFunction<R: Encodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @Sendable @escaping () async throws -> R) -> AsyncFunctionDefinition<VoidParams, R> {
+    AsyncFunctionDefinition(name: name, argumentsCount: 0) { _ in
+        try await body()
     }
 }
 
 /// Creates an asynchronous function with no parameters returning Void
 ///
 /// The body runs on MainActor by default for UI safety.
-public func AsyncFunction(_ name: String, @_implicitSelfCapture _ body: @MainActor @escaping () async throws -> Void) -> AsyncFunctionDefinition<VoidParams, VoidResult> {
+public func AsyncFunction(_ name: String, @_implicitSelfCapture _ body: @MainActor @Sendable @escaping () async throws -> Void) -> AsyncFunctionDefinition<VoidParams, VoidResult> {
     AsyncFunctionDefinition(name: name, argumentsCount: 0) { _ in
         try await body()
         return VoidResult()
@@ -82,18 +116,16 @@ public func AsyncFunction(_ name: String, @_implicitSelfCapture _ body: @MainAct
 /// Creates an asynchronous function with Codable parameters (Swift async/await)
 ///
 /// The body runs on MainActor by default for UI safety.
-public func AsyncFunction<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @escaping (Params) async throws -> R) -> AsyncFunctionDefinition<Params, R> {
+public func AsyncFunction<Params: Decodable & Sendable, R: Encodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @Sendable @escaping (Params) async throws -> R) -> AsyncFunctionDefinition<Params, R> {
     AsyncFunctionDefinition(name: name, argumentsCount: 1, body: body)
 }
 
 /// Creates an asynchronous function with Codable parameters returning Void
 ///
 /// The body runs on MainActor by default for UI safety.
-public func AsyncFunction<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @escaping (Params) async throws -> Void) -> AsyncFunctionDefinition<Params, VoidResult> {
-    nonisolated(unsafe) let safeBody = body
-    return AsyncFunctionDefinition(name: name, argumentsCount: 1) { params in
-        nonisolated(unsafe) let safeParams = params
-        try await safeBody(safeParams)
+public func AsyncFunction<Params: Decodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @MainActor @Sendable @escaping (Params) async throws -> Void) -> AsyncFunctionDefinition<Params, VoidResult> {
+    AsyncFunctionDefinition(name: name, argumentsCount: 1) { params in
+        try await body(params)
         return VoidResult()
     }
 }
@@ -104,14 +136,14 @@ public func AsyncFunction<Params: Decodable>(_ name: String, @_implicitSelfCaptu
 ///
 /// The body runs on the cooperative thread pool without actor isolation.
 /// Use this for CPU-intensive operations that don't touch UI.
-public func BackgroundAsyncFunction<R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @escaping () async throws -> R) -> AsyncFunctionDefinition<VoidParams, R> {
+public func BackgroundAsyncFunction<R: Encodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () async throws -> R) -> AsyncFunctionDefinition<VoidParams, R> {
     AsyncFunctionDefinition(name: name, argumentsCount: 0, backgroundBody: { _ in try await body() })
 }
 
 /// Creates a background asynchronous function with no parameters returning Void
 ///
 /// The body runs on the cooperative thread pool without actor isolation.
-public func BackgroundAsyncFunction(_ name: String, @_implicitSelfCapture _ body: @escaping () async throws -> Void) -> AsyncFunctionDefinition<VoidParams, VoidResult> {
+public func BackgroundAsyncFunction(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () async throws -> Void) -> AsyncFunctionDefinition<VoidParams, VoidResult> {
     AsyncFunctionDefinition(name: name, argumentsCount: 0, backgroundBody: { _ in
         try await body()
         return VoidResult()
@@ -121,14 +153,14 @@ public func BackgroundAsyncFunction(_ name: String, @_implicitSelfCapture _ body
 /// Creates a background asynchronous function with Codable parameters
 ///
 /// The body runs on the cooperative thread pool without actor isolation.
-public func BackgroundAsyncFunction<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @escaping (Params) async throws -> R) -> AsyncFunctionDefinition<Params, R> {
+public func BackgroundAsyncFunction<Params: Decodable & Sendable, R: Encodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) async throws -> R) -> AsyncFunctionDefinition<Params, R> {
     AsyncFunctionDefinition(name: name, argumentsCount: 1, backgroundBody: body)
 }
 
 /// Creates a background asynchronous function with Codable parameters returning Void
 ///
 /// The body runs on the cooperative thread pool without actor isolation.
-public func BackgroundAsyncFunction<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @escaping (Params) async throws -> Void) -> AsyncFunctionDefinition<Params, VoidResult> {
+public func BackgroundAsyncFunction<Params: Decodable & Sendable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) async throws -> Void) -> AsyncFunctionDefinition<Params, VoidResult> {
     AsyncFunctionDefinition(name: name, argumentsCount: 1, backgroundBody: { params in
         try await body(params)
         return VoidResult()

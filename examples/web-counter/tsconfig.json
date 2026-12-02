@@ -19,7 +19,7 @@
     "noUncheckedSideEffectImports": true,
     "baseUrl": ".",
     "paths": {
-      "@token-team/nativerpc-web": ["../../connections/web/src"]
+      "@nativerpc/web": ["../../connections/web/src"]
     }
   },
   "include": ["src"]

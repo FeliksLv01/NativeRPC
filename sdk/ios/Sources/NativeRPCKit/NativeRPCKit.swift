@@ -26,14 +26,15 @@
 // DSL/
 // - ServiceDefinition.swift: AnyDefinition, AnyServiceDefinitionElement, AnySyncFunction, AnyAsyncFunction, SyncFunctionDefinition, AsyncFunctionDefinition, ConstantDefinition, ServiceNameDefinition, EventsDefinition, EventObservingType, EventObservingDefinition, LifecycleType, LifecycleDefinition
 // - ServiceDefinitionBuilder.swift: ServiceDefinitionContainer, ServiceDefinitionBuilder
-// - DSLFactories.swift: Name(), Constant(), Function(), AsyncFunction(), Events(), OnStartObserving(), OnStopObserving(), OnCreate(), OnDestroy(), OnActivityEntersForeground(), OnActivityEntersBackground()
+// - DSLFactories.swift: Name(), Constant(), Function(), AsyncFunction(), BackgroundAsyncFunction(), Events(), OnStartObserving(), OnStopObserving(), OnCreate(), OnDestroy(), OnAppEntersForeground(), OnAppEntersBackground()
+// - RPCServiceRegister.swift: RPCServiceRegister
 
 // Codable/
 // - RPCAnyCodable.swift: RPCAnyCodable
 
 // Connection/
 // - NativeRPCConnection.swift: NativeRPCConnection, CallbackConnection, InMemoryConnectionPair
-// Note: FlutterMethodChannelConnection is provided by native_rpc_flutter plugin
+// Note: NativeRPCFlutterPlugin is provided by the native_rpc_flutter package
 
 // WebView/
 // - WebViewNativeRPCBridge.swift: WebViewNativeRPCConnection (WKWebView support)

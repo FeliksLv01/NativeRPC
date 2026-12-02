@@ -1,16 +1,22 @@
-# native_rpc_example
+# NativeRPC Flutter Example
 
-Demonstrates how to use the native_rpc plugin.
+Demonstrates:
+- Flutter -> Native RPC calls (sync & async) and `counter.countChanged` event stream via `native_rpc_flutter`
+- iOS `@RPCServiceRegister("counter")` Swift Macro + `NativeRPCServiceCenter.shared.autoScan()` (SwiftPM)
+- Android `@RPCServiceRegister("counter")` + `@RPCServiceRegistryRoot` KSP auto-registration (`NativeRPCGeneratedServiceRegistry.registerAll()`)
+- Native WebView integration (`WebViewNativeRPCConnection` on iOS, `WebViewNativeRPCBridge` on Android) hosting `examples/web-counter`
 
-## Getting Started
+## Running
 
-This project is a starting point for a Flutter application.
+```bash
+export PUB_HOSTED_URL="https://pub.flutter-io.cn"
+flutter pub get
+flutter run
+```
 
-A few resources to get you started if this is your first Flutter project:
+To test the embedded WebView page, start the web demo in another terminal:
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```bash
+cd ../../../../../examples/web-counter
+pnpm dev
+```

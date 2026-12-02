@@ -1,27 +1,48 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:native_rpc_example/main.dart';
+import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
 void main() {
-  testWidgets('Verify Platform version', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('CounterPage connects via NativeRPC and increments counter', (WidgetTester tester) async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = BasicMessageChannel<String>(NativeRPCClient.channelName, StringCodec());
+    var count = 0;
 
-    // Verify that platform version is retrieved.
-    expect(
-      find.byWidgetPredicate(
-        (Widget widget) => widget is Text &&
-                           widget.data!.startsWith('Running on:'),
-      ),
-      findsOneWidget,
-    );
+    messenger.setMockDecodedMessageHandler<String>(channel, (data) async {
+      final msg = jsonDecode(data!) as Map<String, dynamic>;
+      if (msg['control'] == 'reset') return 'ready';
+      if (msg['control'] == 'close') return 'closed';
+      final id = msg['id'];
+      final method = msg['method'];
+      Object? result;
+      if (method == 'counter.getValue') result = count;
+      if (method == 'counter.increment') result = ++count;
+      if (method == 'rpc.subscribe' || method == 'rpc.unsubscribe') result = true;
+      await messenger.handlePlatformMessage(
+        NativeRPCClient.channelName,
+        const StringCodec().encodeMessage(jsonEncode({'id': id, 'result': result})),
+        (_) {},
+      );
+      return 'accepted';
+    });
+
+    addTearDown(() async {
+      await NativeRPC.dispose();
+      messenger.setMockDecodedMessageHandler<String>(channel, null);
+    });
+
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('NativeRPC Counter'), findsOneWidget);
+    expect(find.text('Status: Connected'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+
+    await tester.tap(find.text('Increment'));
+    await tester.pumpAndSettle();
+    expect(find.text('1'), findsOneWidget);
   });
 }

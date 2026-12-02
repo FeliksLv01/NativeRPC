@@ -1,8 +1,6 @@
 // NativeRPCInterceptor.swift
 // NativeRPCKit
 //
-// Created by 吕良(吕游)
-//
 // Middleware system for intercepting RPC messages.
 // Similar to Alamofire's RequestInterceptor pattern.
 
@@ -461,5 +459,46 @@ public final class NativeRPCInterceptorChain: @unchecked Sendable {
         for interceptor in currentInterceptors {
             interceptor.didDestroyService(serviceName, context: context)
         }
+    }
+}
+
+// MARK: - Built-in Logging Interceptor
+
+/// Built-in interceptor that forwards RPC lifecycle and traffic logs to `NativeRPCLog`.
+///
+/// ```swift
+/// NativeRPCLog.handler = { level, message in print("[\(level)] \(message)") }
+/// NativeRPCServiceCenter.shared.addInterceptor(NativeRPCLoggingInterceptor(logLevel: .info))
+/// ```
+public final class NativeRPCLoggingInterceptor: NativeRPCInterceptor, @unchecked Sendable {
+    public let logLevel: NativeRPCLog.Level
+
+    public init(logLevel: NativeRPCLog.Level = .info) {
+        self.logLevel = logLevel
+    }
+
+    public func willProcessRequest(_ request: NativeRPCRequestInfo, context: NativeRPCInterceptorContext) {
+        guard logLevel <= .debug else { return }
+        NativeRPCLog.debug("[\(context.connectionType.rawValue)] -> \(request.type.rawValue) \(request.method) (id: \(request.id))")
+    }
+
+    public func didProcessRequest(
+        _ response: NativeRPCResponseInfo,
+        for request: NativeRPCRequestInfo,
+        context: NativeRPCInterceptorContext
+    ) {
+        let durationMs = String(format: "%.2f", response.duration * 1000)
+        if response.isSuccess {
+            guard logLevel <= .info else { return }
+            NativeRPCLog.info("[\(context.connectionType.rawValue)] <- \(request.method) ok (\(durationMs)ms)")
+        } else if let error = response.error {
+            guard logLevel <= .error else { return }
+            NativeRPCLog.error("[\(context.connectionType.rawValue)] <- \(request.method) error [\(error.code)] \(error.message) (\(durationMs)ms)")
+        }
+    }
+
+    public func willSendEvent(_ event: NativeRPCEventInfo, context: NativeRPCInterceptorContext) {
+        guard logLevel <= .debug else { return }
+        NativeRPCLog.debug("[\(context.connectionType.rawValue)] ~> event \(event.event)")
     }
 }

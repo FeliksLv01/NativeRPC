@@ -1,40 +1,53 @@
 {
   "name": "nativerpc-codegen",
-  "version": "1.0.0",
-  "description": "Code generator for NativeRPC - generates type-safe clients and service stubs from TypeScript definitions",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "bin": {
-    "nativerpc-codegen": "./bin/nativerpc-codegen"
-  },
+  "version": "2.0.0",
+  "description": "TypeScript contract code generator for NativeRPC (Dart, Swift, Kotlin)",
+  "type": "module",
   "scripts": {
-    "build": "tsc",
-    "watch": "tsc --watch",
-    "test": "jest",
-    "lint": "eslint src/**/*.ts",
-    "generate": "ts-node src/cli/index.ts"
-  },
-  "keywords": [
-    "nativerpc",
-    "codegen",
-    "typescript",
-    "swift",
-    "kotlin",
-    "dart",
-    "flutter"
-  ],
-  "author": "",
-  "license": "MIT",
-  "devDependencies": {
-    "@types/glob": "^8.1.0",
-    "@types/mustache": "^4.2.5",
-    "@types/node": "^20.10.0",
-    "ts-node": "^10.9.2"
+    "generate": "node --experimental-strip-types generate.ts",
+    "check": "node --experimental-strip-types generate.ts --check",
+    "scan": "node --experimental-strip-types scan.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "node --experimental-strip-types build.ts",
+    "prepack": "npm run typecheck && npm run build"
   },
   "dependencies": {
-    "commander": "^11.1.0",
-    "glob": "^10.3.10",
-    "mustache": "^4.2.0",
-    "typescript": "^5.3.0"
+    "mustache": "4.2.0",
+    "ts-gyb": "0.12.3",
+    "typescript": "5.6.3"
+  },
+  "devDependencies": {
+    "@types/mustache": "4.2.6",
+    "@types/node": "22.20.5"
+  },
+  "engines": {
+    "node": "^22.16.0 || >=24.0.0"
+  },
+  "bin": {
+    "native-rpc-codegen": "bin/native-rpc-codegen.js",
+    "nativerpc-codegen": "bin/native-rpc-codegen.js"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "README.md"
+  ],
+  "keywords": [
+    "nativerpc",
+    "rpc",
+    "codegen",
+    "typescript",
+    "flutter",
+    "dart",
+    "swift",
+    "kotlin"
+  ],
+  "author": "FeliksLv01",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FeliksLv01/NativeRPC.git",
+    "directory": "codegen"
   }
 }

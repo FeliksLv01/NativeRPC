@@ -8,7 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       // Link to local NativeRPC web SDK for development
-      '@token-team/nativerpc-web': path.resolve(__dirname, '../../connections/web/src')
+      '@nativerpc/web': path.resolve(__dirname, '../../connections/web/src')
     }
   },
   server: {

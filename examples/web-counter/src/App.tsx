@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { NativeRPC } from '@token-team/nativerpc-web'
+import { NativeRPC } from '@nativerpc/web'
 
 const styles = {
   container: {

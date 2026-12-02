@@ -1,5 +1,5 @@
 {
-  "name": "@token-team/nativerpc-web",
+  "name": "@nativerpc/web",
   "version": "1.0.0",
   "description": "NativeRPC client for Web - WebView bridge for iOS/Android communication",
   "main": "dist/index.js",
@@ -20,6 +20,7 @@
     "build": "tsup src/index.ts --format cjs,esm --dts --clean",
     "dev": "tsup src/index.ts --format cjs,esm --dts --watch",
     "lint": "eslint src --ext .ts",
+    "test": "npm run build && node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "npm run build"
   },

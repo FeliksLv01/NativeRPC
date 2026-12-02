@@ -54,10 +54,7 @@ class _CounterPageState extends State<CounterPage> {
 
   Future<void> _initialize() async {
     try {
-      // Initialize NativeRPC (optional - auto-initializes on first use)
-      NativeRPC.init(channelName: 'native_rpc');
-
-      // Subscribe to count changed events
+      // Subscribe to count changed events (auto-handshakes with native on first use)
       _subscribeToEvents();
 
       // Get initial value
@@ -79,9 +76,14 @@ class _CounterPageState extends State<CounterPage> {
     // Subscribe to countChanged events using the stream API
     _eventSubscription = NativeRPC.stream('counter.countChanged').listen(
       (data) {
-        setState(() {
-          _count = data['count'] as int? ?? _count;
-        });
+        if (data is Map) {
+          final next = data['count'] ?? data['newValue'];
+          if (next is num) {
+            setState(() {
+              _count = next.toInt();
+            });
+          }
+        }
       },
       onError: (e) {
         debugPrint('[Example] Event error: $e');

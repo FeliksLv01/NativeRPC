@@ -10,7 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.itoken.team.nativerpc.webview.WebViewNativeRPCBridge
+import com.nativerpc.webview.WebViewNativeRPCBridge
 
 /**
  * An activity that displays a WebView connected to NativeRPC.
@@ -55,53 +55,47 @@ class WebViewActivity : AppCompatActivity() {
         }
         setContentView(webView)
         
-        // Set up WebView client for error handling
-        setupWebViewClient()
-        
-        // Set up NativeRPC bridge
+        // Set up NativeRPC bridge (chains error handling WebViewClient)
         setupNativeRPC()
         
         // Load the web demo
         loadWebDemo()
     }
     
-    private fun setupWebViewClient() {
-        webView.webViewClient = object : WebViewClient() {
+    private fun setupNativeRPC() {
+        val errorClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 android.util.Log.d("WebViewActivity", "Page finished loading: $url")
             }
-            
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                
-                // Only handle main frame errors
                 if (request?.isForMainFrame == true) {
                     val errorMessage = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                         error?.description?.toString() ?: "Unknown error"
                     } else {
                         "Failed to load page"
                     }
-                    
                     android.util.Log.e("WebViewActivity", "Page load error: $errorMessage")
                     showError("Cannot connect to web demo.\n\nMake sure it's running:\ncd examples/web-counter && pnpm dev")
                 }
             }
         }
-    }
-    
-    private fun setupNativeRPC() {
-        // Create and attach bridge - this connects to NativeRPCServiceCenter
-        // which already has CounterService registered from MainActivity
-        bridge = WebViewNativeRPCBridge(webView).apply {
+
+        bridge = WebViewNativeRPCBridge(
+            webView = webView,
+            activity = this,
+            delegateWebViewClient = errorClient
+        ).apply {
             debugEnabled = true
             attach()
         }
-        
+
         android.util.Log.d("WebViewActivity", "NativeRPC bridge attached")
     }
     

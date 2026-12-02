@@ -1,27 +1,11 @@
-import Flutter
-import UIKit
 import XCTest
+import NativeRPCKit
+import native_rpc_flutter
 
-
-@testable import native_rpc
-
-// This demonstrates a simple unit test of the Swift portion of this plugin's implementation.
-//
-// See https://developer.apple.com/documentation/xctest for more information about using XCTest.
-
-class RunnerTests: XCTestCase {
-
-  func testGetPlatformVersion() {
-    let plugin = NativeRpcPlugin()
-
-    let call = FlutterMethodCall(methodName: "getPlatformVersion", arguments: [])
-
-    let resultExpectation = expectation(description: "result block must be called.")
-    plugin.handle(call) { result in
-      XCTAssertEqual(result as! String, "iOS " + UIDevice.current.systemVersion)
-      resultExpectation.fulfill()
-    }
-    waitForExpectations(timeout: 1)
+final class RunnerTests: XCTestCase {
+  func testPluginChannelNameAndAutoScan() {
+    XCTAssertEqual(NativeRPCFlutterPlugin.channelName, "native_rpc")
+    NativeRPCServiceCenter.shared.autoScan()
+    XCTAssertTrue(NativeRPCServiceCenter.shared.isRegistered(name: "counter"))
   }
-
 }
