@@ -14,7 +14,11 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.StringCodec
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Installs an isolated NativeRPC connection per Flutter Engine and tracks the attached Activity.
@@ -34,7 +38,10 @@ class NativeRPCFlutterPlugin : FlutterPlugin, ActivityAware {
         val transport = BasicMessageChannel(binding.binaryMessenger, CHANNEL_NAME, StringCodec.INSTANCE)
         channel = transport
         transport.setMessageHandler { data, reply ->
-            val control = runCatching { JSONObject(data ?: "").optString("control") }.getOrDefault("")
+            val jsonObject = data?.let {
+                runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
+            }
+            val control = jsonObject?.get("control")?.jsonPrimitive?.contentOrNull.orEmpty()
             when (control) {
                 "reset" -> {
                     connection?.close()
@@ -50,6 +57,9 @@ class NativeRPCFlutterPlugin : FlutterPlugin, ActivityAware {
                     val active = connection
                     if (data == null || active == null || !active.isActive) {
                         reply.reply("closed")
+                    } else if (jsonObject != null) {
+                        active.handleReceivedJsonObject(jsonObject)
+                        reply.reply("accepted")
                     } else {
                         active.handleReceivedData(data)
                         reply.reply("accepted")

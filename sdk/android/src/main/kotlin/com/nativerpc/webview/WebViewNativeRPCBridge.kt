@@ -17,6 +17,10 @@ import com.nativerpc.connection.NativeRPCConnection
 import com.nativerpc.core.NativeRPCConnectionType
 import com.nativerpc.core.NativeRPCContext
 import com.nativerpc.core.NativeRPCPostResponseAction
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -222,6 +226,7 @@ internal class WebViewConnection(
     }
 
     private fun injectFrameIdIntoResponse(data: String): String {
+        if (pendingFrameIds.isEmpty()) return data
         return try {
             val json = JSONObject(data)
             if (json.has("id") && !json.has("method")) {
@@ -244,19 +249,19 @@ internal class WebViewConnection(
     fun handleReceivedString(string: String) {
         if (!isActive) return
 
-        try {
-            val json = JSONObject(string)
-            if (json.has("id") && json.has("frameId")) {
-                val requestId = json.getString("id")
-                val frameId = json.getString("frameId")
+        val jsonObject = runCatching { Json.parseToJsonElement(string).jsonObject }.getOrNull()
+        if (jsonObject != null) {
+            val requestId = jsonObject["id"]?.jsonPrimitive?.contentOrNull
+            val frameId = jsonObject["frameId"]?.jsonPrimitive?.contentOrNull
+            if (requestId != null && frameId != null) {
                 pendingFrameIds[requestId] = frameId
                 log("Stored frameId '$frameId' for request '$requestId'")
             }
-        } catch (_: Exception) {
-            // Ignore parse errors; stub will return parse error response
+            handleReceivedJsonObject(jsonObject)
+        } else {
+            // Fall back so stub returns standard parse error response
+            handleReceivedData(string)
         }
-
-        handleReceivedData(string)
     }
 
     override fun close() {

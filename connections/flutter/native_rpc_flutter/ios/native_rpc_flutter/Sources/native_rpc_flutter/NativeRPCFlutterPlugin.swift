@@ -77,7 +77,7 @@ public final class NativeRPCFlutterPlugin: NSObject, FlutterPlugin, @unchecked S
                 return
             }
             bindHost()
-            connection.handleReceivedData(data)
+            connection.handleReceivedJSON(object)
             reply("accepted")
         }
     }

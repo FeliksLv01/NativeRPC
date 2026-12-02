@@ -274,6 +274,80 @@ final class NativeRPCBinaryFFITests: XCTestCase {
         let value: Double = try NativeRPCBinaryReader.withData(resData) { try $0.readDouble() }
         XCTAssertEqual(value, 21.5, accuracy: 1e-9)
     }
+
+    @MainActor
+    func testJSRuntimeSyncRoutesThroughStubInterceptorsAndPreservesErrorId() throws {
+        let interceptor = RecordingInterceptor()
+        NativeRPCServiceCenter.shared.addInterceptor(interceptor)
+        defer { NativeRPCServiceCenter.shared.interceptors.removeAll() }
+
+        let runtime = NativeRPCJSRuntime()
+        let scope = try runtime.open(type: .reactNative, syncServices: ["testBinaryCounter"]) { _, _ in }
+
+        let raw = runtime.dispatch(
+            scope: scope,
+            frame: #"{"id":"sync-1","method":"testBinaryCounter.add","params":{"value":3.5}}"#,
+            synchronous: true
+        )
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        XCTAssertEqual(obj["id"] as? String, "sync-1")
+        XCTAssertEqual(obj["result"] as? Double ?? -1, 3.5, accuracy: 1e-9)
+        XCTAssertEqual(interceptor.willCount, 1)
+        XCTAssertEqual(interceptor.didCount, 1)
+        XCTAssertEqual(interceptor.methods, ["testBinaryCounter.add"])
+
+        runtime.close(scope)
+        let closedRaw = runtime.dispatch(
+            scope: scope,
+            frame: #"{"id":"sync-2","method":"testBinaryCounter.add","params":{"value":1}}"#,
+            synchronous: true
+        )
+        let closedObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(closedRaw.utf8)) as? [String: Any])
+        XCTAssertEqual(closedObj["id"] as? String, "sync-2")
+        XCTAssertNotNil(closedObj["error"])
+    }
+
+    @MainActor
+    func testJSRuntimeAndFFIRuntimeShareUnifiedScopeAndServiceState() throws {
+        let runtime = NativeRPCJSRuntime()
+        let scope = try runtime.open(type: .reactNative, syncServices: ["testBinaryCounter"]) { _, _ in }
+
+        // Mutate via Binary FFI on the RN scope: +6.0 -> 6.0
+        let writer = NativeRPCBinaryWriter()
+        TestAddParams(value: 6.0).encodeBinary(to: writer)
+        let binOut = try writer.bytes.withUnsafeBytes { raw in
+            try NativeRPCFFIRuntime.shared.callBinarySync(
+                scope: scope,
+                service: "testBinaryCounter",
+                method: "add",
+                payload: raw
+            )
+        }
+        let afterBin: Double = try NativeRPCBinaryReader.withData(binOut) { try $0.readDouble() }
+        XCTAssertEqual(afterBin, 6.0, accuracy: 1e-9)
+
+        // Mutate via JSON JSRuntime on the EXACT SAME scope: +4.0 -> 10.0
+        let jsonOut = runtime.dispatch(
+            scope: scope,
+            frame: #"{"id":"mix-1","method":"testBinaryCounter.add","params":{"value":4.0}}"#,
+            synchronous: true
+        )
+        let jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonOut.utf8)) as? [String: Any])
+        XCTAssertEqual(jsonObj["result"] as? Double ?? -1, 10.0, accuracy: 1e-9)
+
+        // Closing RN scope detaches and invalidates FFI binary calls too
+        runtime.close(scope)
+        XCTAssertThrowsError(
+            try writer.bytes.withUnsafeBytes { raw in
+                try NativeRPCFFIRuntime.shared.callBinarySync(
+                    scope: scope,
+                    service: "testBinaryCounter",
+                    method: "add",
+                    payload: raw
+                )
+            }
+        )
+    }
 }
 
 private extension UnsafeRawBufferPointer {

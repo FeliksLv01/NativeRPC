@@ -154,6 +154,12 @@ open class NativeRPCConnection: @unchecked Sendable {
         guard let data = string.data(using: .utf8) else { return }
         handleReceivedData(data)
     }
+
+    /// Routes an already-deserialized JSON object to the stub without re-parsing the frame.
+    public func handleReceivedJSON(_ json: [String: Any]) {
+        guard isActive else { return }
+        stub?.handleIncomingJSON(json)
+    }
     
     /// Update the native host objects associated with this connection.
     ///

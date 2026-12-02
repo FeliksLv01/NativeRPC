@@ -17,11 +17,14 @@ public enum NativeRPCMessageParser {
     
     /// Parse a raw JSON message and determine its type
     public static func parse(_ data: Data) throws -> NativeRPCIncomingMessage {
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard let json = json else {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw NativeRPCError.parseError("Invalid JSON")
         }
-        
+        return try parse(json: json)
+    }
+
+    /// Parse an already-deserialized JSON object without re-parsing the raw bytes.
+    public static func parse(json: [String: Any]) throws -> NativeRPCIncomingMessage {
         // Check if it has an id (request) or not (notification)
         guard let id = json["id"] as? String else {
             throw NativeRPCError.invalidRequest("Missing id in request")

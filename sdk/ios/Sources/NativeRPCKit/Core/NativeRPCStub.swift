@@ -14,6 +14,11 @@ protocol NativeRPCStubDelegate: AnyObject {
     func sendMessage(_ jsonString: String)
 }
 
+/// Unchecked Sendable transfer box for a freshly parsed, immutable JSON-RPC message.
+private struct SendableIncomingMessageBox: @unchecked Sendable {
+    let message: NativeRPCIncomingMessage
+}
+
 // MARK: - ServiceHolder
 
 /// Holds a service and its definition side-by-side.
@@ -212,51 +217,75 @@ final class NativeRPCStub: @unchecked Sendable {
         Task {
             do {
                 let message = try NativeRPCMessageParser.parse(data)
-                let startTime = Date()
-                
-                switch message {
-                case .call(let request):
-                    let requestInfo = NativeRPCRequestInfo(
-                        id: request.id,
-                        method: request.method,
-                        service: request.service,
-                        methodName: request.methodName,
-                        type: .call,
-                        params: request.params
-                    )
-                    interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-                    await handleCallRequest(request, requestInfo: requestInfo, startTime: startTime)
-                    
-                case .subscribe(let request):
-                    let requestInfo = NativeRPCRequestInfo(
-                        id: request.id,
-                        method: request.event,
-                        service: request.service,
-                        methodName: request.eventName,
-                        type: .subscribe,
-                        params: request.params
-                    )
-                    interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-                    await handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
-                    
-                case .unsubscribe(let request):
-                    let requestInfo = NativeRPCRequestInfo(
-                        id: request.id,
-                        method: request.event,
-                        service: request.service,
-                        methodName: request.eventName,
-                        type: .unsubscribe,
-                        params: nil
-                    )
-                    interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-                    handleUnsubscribe(request, requestInfo: requestInfo, startTime: startTime)
-                }
+                await dispatchParsedMessage(message)
             } catch let error as NativeRPCError {
                 sendError(id: "unknown", error: error)
             } catch {
                 let rpcError = NativeRPCError.parseError(error.localizedDescription)
                 sendError(id: "unknown", error: rpcError)
             }
+        }
+    }
+
+    /// Handle an already-parsed incoming message without re-parsing the JSON frame.
+    func handleParsedMessage(_ message: NativeRPCIncomingMessage) {
+        let box = SendableIncomingMessageBox(message: message)
+        Task {
+            await dispatchParsedMessage(box.message)
+        }
+    }
+
+    /// Handle an already-deserialized JSON dictionary without re-parsing raw bytes.
+    func handleIncomingJSON(_ json: [String: Any]) {
+        do {
+            let message = try NativeRPCMessageParser.parse(json: json)
+            handleParsedMessage(message)
+        } catch let error as NativeRPCError {
+            sendError(id: "unknown", error: error)
+        } catch {
+            sendError(id: "unknown", error: NativeRPCError.parseError(error.localizedDescription))
+        }
+    }
+
+    private func dispatchParsedMessage(_ message: NativeRPCIncomingMessage) async {
+        let startTime = Date()
+
+        switch message {
+        case .call(let request):
+            let requestInfo = NativeRPCRequestInfo(
+                id: request.id,
+                method: request.method,
+                service: request.service,
+                methodName: request.methodName,
+                type: .call,
+                params: request.params
+            )
+            interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+            await handleCallRequest(request, requestInfo: requestInfo, startTime: startTime)
+
+        case .subscribe(let request):
+            let requestInfo = NativeRPCRequestInfo(
+                id: request.id,
+                method: request.event,
+                service: request.service,
+                methodName: request.eventName,
+                type: .subscribe,
+                params: request.params
+            )
+            interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+            await handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
+
+        case .unsubscribe(let request):
+            let requestInfo = NativeRPCRequestInfo(
+                id: request.id,
+                method: request.event,
+                service: request.service,
+                methodName: request.eventName,
+                type: .unsubscribe,
+                params: nil
+            )
+            interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+            handleUnsubscribe(request, requestInfo: requestInfo, startTime: startTime)
         }
     }
     
@@ -752,6 +781,61 @@ final class NativeRPCStub: @unchecked Sendable {
             let duration = Date().timeIntervalSince(startTime)
             interceptors.didProcessRequest(
                 NativeRPCResponseInfo.failure(id: "ffi-async", error: rpcError, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw rpcError
+        }
+    }
+
+    /// Dispatches an already-parsed synchronous JSON call through this Stub and its interceptors.
+    /// Requires the method to be in `allowedMethods` (pre-warmed `syncServices`) and `allowsCallerSync`.
+    func handleParsedCallSync(_ request: NativeRPCRequest, allowedMethods: Set<String>) throws -> Any? {
+        let startTime = Date()
+        let serviceName = request.service
+        let methodName = request.methodName
+        let requestInfo = NativeRPCRequestInfo(
+            id: request.id,
+            method: request.method,
+            service: serviceName,
+            methodName: methodName,
+            type: .call,
+            params: request.params
+        )
+        interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+
+        do {
+            guard allowedMethods.contains(request.method),
+                  let holder = cachedHolder(named: serviceName),
+                  let function = holder.definition.syncFunction(named: methodName),
+                  function.allowsCallerSync else {
+                throw NativeRPCError.methodNotFound(request.method)
+            }
+            let args: [Any] = request.params.map { [$0] } ?? []
+            guard args.count == function.argumentsCount else {
+                throw NativeRPCError.invalidParams("Wrong argument count")
+            }
+            let result = try function.call(args: args)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.success(id: request.id, result: result, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            return result
+        } catch let error as NativeRPCError {
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw error
+        } catch {
+            let rpcError = NativeRPCError.internalError(error.localizedDescription)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: request.id, error: rpcError, duration: duration),
                 for: requestInfo,
                 context: interceptorContext
             )

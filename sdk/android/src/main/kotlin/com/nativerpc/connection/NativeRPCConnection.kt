@@ -7,6 +7,7 @@ import com.nativerpc.core.NativeRPCContext
 import com.nativerpc.core.NativeRPCPostResponseAction
 import com.nativerpc.core.NativeRPCStub
 import com.nativerpc.core.NativeRPCStubDelegate
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 /** Transport base class. Owns one context and one per-connection stub. */
@@ -62,6 +63,12 @@ abstract class NativeRPCConnection(
     fun handleReceivedData(data: String) {
         if (!isActive) return
         stub.handleIncomingMessage(data)
+    }
+
+    /** Routes an already-parsed JSON object to the stub without re-parsing the frame. */
+    fun handleReceivedJsonObject(jsonObject: JsonObject) {
+        if (!isActive) return
+        stub.handleIncomingJsonObject(jsonObject)
     }
 
     /** 更新 Flutter 等可重绑容器的当前宿主。 */

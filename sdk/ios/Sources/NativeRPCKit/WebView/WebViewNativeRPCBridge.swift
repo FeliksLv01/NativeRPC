@@ -132,15 +132,27 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         log("WebView connection attached with handler '\(handlerName)'")
     }
     
-    /// Handle message received from JavaScript
+    /// Handle message received from JavaScript (single-pass JSON parse)
     private func onMessageReceived(_ jsonString: String) {
         log("Received from JS: \(jsonString)")
-        
-        // Extract and store frameId from request (for iframe support)
-        storeFrameIdIfPresent(jsonString)
-        
-        // Forward to stub via handleReceivedString
-        handleReceivedString(jsonString)
+
+        guard let data = jsonString.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            // Fall back so stub returns standard JSON parse error response
+            handleReceivedString(jsonString)
+            return
+        }
+
+        // Extract and store frameId from the same parsed dictionary (for iframe support)
+        if let requestId = json["id"] as? String,
+           let frameId = json["frameId"] as? String {
+            frameIdLock.lock()
+            pendingFrameIds[requestId] = frameId
+            frameIdLock.unlock()
+            log("Stored frameId '\(frameId)' for request '\(requestId)'")
+        }
+
+        handleReceivedJSON(json)
     }
     
     /// Inject a script that dispatches the bridge ready event when executed.
@@ -256,23 +268,13 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     
     // MARK: - Frame ID Support (for iframes)
     
-    /// Extract and store frameId from a request for later response routing.
-    private func storeFrameIdIfPresent(_ jsonString: String) {
-        guard let data = jsonString.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let requestId = json["id"] as? String,
-              let frameId = json["frameId"] as? String else {
-            return
-        }
-        
-        frameIdLock.lock()
-        pendingFrameIds[requestId] = frameId
-        frameIdLock.unlock()
-        log("Stored frameId '\(frameId)' for request '\(requestId)'")
-    }
-    
     /// Inject the stored frameId into a response message.
     private func injectFrameIdIntoResponse(_ jsonString: String) -> String {
+        frameIdLock.lock()
+        let hasPending = !pendingFrameIds.isEmpty
+        frameIdLock.unlock()
+        guard hasPending else { return jsonString }
+
         guard let data = jsonString.data(using: .utf8),
               var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return jsonString

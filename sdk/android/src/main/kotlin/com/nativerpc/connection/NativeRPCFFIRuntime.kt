@@ -71,6 +71,16 @@ object NativeRPCFFIRuntime {
 
     @JvmStatic private external fun nativeInvokeAsyncCallback(callbackPtr: Long, requestId: Long, status: Int, data: ByteArray)
 
+    /** Attaches an externally owned connection (e.g. RN JSRuntime) so JSON/events/binary share one Stub. */
+    internal fun attachConnection(scope: String, connection: NativeRPCConnection) {
+        connections[scope] = connection
+    }
+
+    /** Detaches an externally owned connection without closing it (owner handles teardown). */
+    internal fun detachConnection(scope: String) {
+        connections.remove(scope)
+    }
+
     @JvmStatic fun close(scope: String) {
         connections.remove(scope)?.let { onMain(it::close) }
     }

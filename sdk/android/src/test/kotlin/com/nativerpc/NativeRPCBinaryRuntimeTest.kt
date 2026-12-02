@@ -72,4 +72,40 @@ class NativeRPCBinaryRuntimeTest {
         }
         assertEquals(created, destroyed)
     }
+
+    @Test fun jsRuntimeAndFFIRuntimeShareUnifiedScope() = runBlocking {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val name = "sharedScopeTest"
+        NativeRPCServiceCenter.register(name, setOf(NativeRPCConnectionType.REACT_NATIVE)) {
+            object : NativeRPCService() {
+                var count = 0
+                override fun definition() = serviceDefinition {
+                    CallerFunction<Int>("increment", Int.serializer(), UNIT, INT) { ++count }
+                }
+            }
+        }
+        val jsRuntime = com.nativerpc.connection.NativeRPCJSRuntime()
+        try {
+            val scope = jsRuntime.open(NativeRPCConnectionType.REACT_NATIVE, listOf(name)) { _, _ -> }
+            // 1. Binary FFI increments to 1
+            assertArrayEquals(byteArrayOf(1, 0, 0, 0), NativeRPCFFIRuntime.callBinarySync(scope, name, "increment", byteArrayOf()))
+            // 2. JSON JSRuntime on same scope increments to 2
+            val raw = jsRuntime.dispatch(scope, """{"id":"r1","method":"sharedScopeTest.increment"}""", true)
+            assertEquals(2, Json.parseToJsonElement(raw).jsonObject["result"]!!.jsonPrimitive.int)
+            // 3. Closing JSRuntime detaches FFI scope
+            jsRuntime.close(scope)
+            assertEquals(
+                NativeRPCErrorCode.CONNECTION_ERROR,
+                assertThrows(NativeRPCError::class.java) {
+                    NativeRPCFFIRuntime.callBinarySync(scope, name, "increment", byteArrayOf())
+                }.code,
+            )
+            // 4. Error on closed scope preserves request id
+            val closedRaw = jsRuntime.dispatch(scope, """{"id":"r2","method":"sharedScopeTest.increment"}""", true)
+            assertEquals("r2", Json.parseToJsonElement(closedRaw).jsonObject["id"]!!.jsonPrimitive.content)
+        } finally {
+            NativeRPCServiceCenter.unregister(name)
+            Dispatchers.resetMain()
+        }
+    }
 }

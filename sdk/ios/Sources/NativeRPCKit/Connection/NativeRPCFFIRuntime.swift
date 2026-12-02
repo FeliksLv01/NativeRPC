@@ -85,6 +85,17 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         return try stub.handleJSONCallSync(service: service, method: method, jsonData: jsonData)
     }
 
+    /// Attaches an externally owned connection (e.g., from `NativeRPCJSRuntime`) under `scope`
+    /// so JSON, events, and binary FFI/JSI calls share the exact same `NativeRPCStub` and service state.
+    internal func attachConnection(scope: String, connection: NativeRPCConnection) {
+        lock.withLock { connections[scope] = connection }
+    }
+
+    /// Detaches an externally owned connection without closing it (owner handles teardown).
+    internal func detachConnection(scope: String) {
+        lock.withLock { _ = connections.removeValue(forKey: scope) }
+    }
+
     public func close(_ scope: String) {
         guard let conn = lock.withLock({ connections.removeValue(forKey: scope) }) else { return }
         if Thread.isMainThread {
