@@ -8,7 +8,7 @@ const output = path.join(root, 'dist');
 fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output);
 
-for (const name of ['generate', 'scan', 'metadata', 'types']) {
+for (const name of ['cpp', 'generate', 'scan', 'metadata', 'types']) {
   const source = fs.readFileSync(path.join(root, `${name}.ts`), 'utf8');
   const result = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },

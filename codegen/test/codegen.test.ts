@@ -587,3 +587,34 @@ test('binaryCodec is enabled by default for Swift, Dart and Kotlin and can be di
   assert.doesNotMatch(renderContracts(modules, 'swift', undefined, { binaryCodec: false }), /NativeRPCBinaryCodable/);
   assert.doesNotMatch(renderContracts(modules, 'dart', undefined, { binaryCodec: false }), /NativeRPCFFIClient|fromBinary/);
 });
+
+test('cpp header compiles, interns DTO fields and hashes the projected wire layout', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nrpc-cpp-'));
+  try {
+    const source = fixture.replace('clear():', 'version(): string; clear():')
+      .replace('note?: string;', 'note?: string;\n/** @platforms ios */\n title: string;');
+    fs.writeFileSync(path.join(dir, 'service.ts'), source);
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({source: ['service.ts'], targets: {typescript: 'client.ts', cpp: [
+      {path: 'NativeRPCSchema.generated.hpp'}, {path: 'android.hpp', platform: 'android'}
+    ]}}));
+    generate(config);
+    generate(config, true);
+    const ios = fs.readFileSync(path.join(dir, 'NativeRPCSchema.generated.hpp'), 'utf8');
+    const android = fs.readFileSync(path.join(dir, 'android.hpp'), 'utf8');
+    const hash = (header: string) => header.match(/"sample\.fetch"[^\n]+(0x[0-9a-f]{16}ULL)/)![1];
+    const client = fs.readFileSync(path.join(dir, 'client.ts'), 'utf8');
+    assert.ok(client.includes(`'sample.fetch', params, this.client.platform === 'ios' ? '${hash(ios).slice(2,-3)}' : '${hash(android).slice(2,-3)}'`));
+    assert.match(client, /'sample.version', undefined, '[0-9a-f]{16}'/);
+    assert.notEqual(hash(android), hash(ios));
+    assert.match(ios, /"title"/);
+    assert.doesNotMatch(android, /"title"/);
+    assert.notEqual(hash(renderContracts(parse(source.replace("'paused'", "'idle'")), 'cpp')), hash(ios));
+    assert.notEqual(hash(renderContracts(parse(source.replace('note?:', 'note:')), 'cpp')), hash(ios));
+    const adapter = path.resolve(import.meta.dirname, '../../connections/react-native');
+    const exe = path.join(dir, 'golden');
+    execFileSync('clang++', ['-std=c++17', '-Wall', '-Wextra', '-Werror', '-DNRPC_TEST_SCHEMA',
+      '-I', dir, '-I', path.join(adapter, 'cpp'), path.join(adapter, 'test/binary_buffer_test.cpp'), '-o', exe]);
+    execFileSync(exe);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

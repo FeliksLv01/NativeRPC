@@ -1,7 +1,7 @@
 import type ts from 'typescript';
 
 export type Platform = 'ios' | 'android';
-export type Language = 'dart' | 'swift' | 'kotlin' | 'typescript';
+export type Language = 'dart' | 'swift' | 'kotlin' | 'typescript' | 'cpp';
 
 export interface Documentation {
   description?: string;
@@ -85,6 +85,7 @@ export interface Manifest {
 }
 
 export interface CodegenTarget {
+  platform?: Platform;
   path: string;
   services?: string[];
   kotlinPackage?: string;

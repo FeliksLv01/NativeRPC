@@ -308,6 +308,22 @@ final class NativeRPCBinaryFFITests: XCTestCase {
     }
 
     @MainActor
+    func testLazyBinaryServiceKeepsRNSyncAllowlist() async throws {
+        let runtime = NativeRPCJSRuntime()
+        let scope = try runtime.open(type: .reactNative, syncServices: []) { _, _ in }
+        defer { runtime.close(scope) }
+        let writer = NativeRPCBinaryWriter()
+        TestAddParams(value: 1).encodeBinary(to: writer)
+        let ffi = NativeRPCFFIRuntime.shared
+        _ = try await ffi.callBinaryAsync(scope: scope, service: "testBinaryCounter", method: "addAsync", payload: writer.toData())
+        XCTAssertThrowsError(try writer.bytes.withUnsafeBytes {
+            try ffi.callBinarySync(scope: scope, service: "testBinaryCounter", method: "add", payload: $0)
+        }) { error in
+            XCTAssertEqual((error as? NativeRPCError)?.code, NativeRPCErrorCode.methodNotFound)
+        }
+    }
+
+    @MainActor
     func testJSRuntimeAndFFIRuntimeShareUnifiedScopeAndServiceState() throws {
         let runtime = NativeRPCJSRuntime()
         let scope = try runtime.open(type: .reactNative, syncServices: ["testBinaryCounter"]) { _, _ in }

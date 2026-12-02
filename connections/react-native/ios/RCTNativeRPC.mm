@@ -3,6 +3,11 @@
 #import <UIKit/UIKit.h>
 #import "NativeRPCKit-Swift.h"
 
+#ifdef NRPC_SCHEMA_HEADER
+#include "../cpp/NativeRPCJSI.h"
+#include NRPC_SCHEMA_HEADER
+#endif
+
 @interface RCTNativeRPC : NativeRPCSpecBase <NativeRPCSpec, RCTInvalidating>
 @end
 
@@ -10,6 +15,13 @@
   NativeRPCJSRuntime *_runtime;
   BOOL _invalidated; // Main queue only.
 }
+
+#ifdef NRPC_SCHEMA_HEADER
+- (void)installJSIBindingsWithRuntime:(facebook::jsi::Runtime &)runtime
+                          callInvoker:(const std::shared_ptr<facebook::react::CallInvoker> &)invoker {
+  nativerpc::installNativeRPCBinary(runtime, invoker, nativerpc::generated::registry());
+}
+#endif
 
 RCT_EXPORT_MODULE(NativeRPC)
 @synthesize viewRegistry_DEPRECATED = _viewRegistry_DEPRECATED;

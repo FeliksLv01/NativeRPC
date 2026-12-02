@@ -9,7 +9,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.EmptyCoroutineContext
 
 object NativeRPCFFIRuntime {
-    private val connections = ConcurrentHashMap<String, NativeRPCConnection>()
+    private data class Scope(val connection: NativeRPCConnection, val syncMethods: Set<String>? = null)
+    private val connections = ConcurrentHashMap<String, Scope>()
     private val callbacks = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val libraryLoaded by lazy {
         try {
@@ -33,18 +34,21 @@ object NativeRPCFFIRuntime {
         try {
             syncServicesCsv.orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).distinct()
                 .forEach { connection.stub.getService(it) }
-            UUID.randomUUID().toString().also { connections[it] = connection }
+            UUID.randomUUID().toString().also { connections[it] = Scope(connection) }
         } catch (e: Throwable) {
             connection.close()
             throw e
         }
     }
 
-    internal fun stub(scope: String): NativeRPCStub = connections[scope]?.takeIf { it.isActive }?.stub
+    internal fun stub(scope: String): NativeRPCStub = connections[scope]?.connection?.takeIf { it.isActive }?.stub
         ?: throw NativeRPCError.connectionError("Connection closed")
 
-    fun callBinarySync(scope: String, service: String, method: String, payload: ByteArray): ByteArray =
-        stub(scope).handleBinaryCallSync(service, method, payload)
+    fun callBinarySync(scope: String, service: String, method: String, payload: ByteArray): ByteArray {
+        val entry = connections[scope]?.takeIf { it.connection.isActive } ?: throw NativeRPCError.connectionError("Connection closed")
+        if (entry.syncMethods != null && "$service.$method" !in entry.syncMethods) throw NativeRPCError.methodNotFound("$service.$method")
+        return entry.connection.stub.handleBinaryCallSync(service, method, payload)
+    }
 
     @JvmStatic fun callSyncForJNI(scope: String, service: String, method: String, payload: ByteArray, status: IntArray): ByteArray =
         try {
@@ -72,8 +76,8 @@ object NativeRPCFFIRuntime {
     @JvmStatic private external fun nativeInvokeAsyncCallback(callbackPtr: Long, requestId: Long, status: Int, data: ByteArray)
 
     /** Attaches an externally owned connection (e.g. RN JSRuntime) so JSON/events/binary share one Stub. */
-    internal fun attachConnection(scope: String, connection: NativeRPCConnection) {
-        connections[scope] = connection
+    internal fun attachConnection(scope: String, connection: NativeRPCConnection, syncMethods: Set<String>) {
+        connections[scope] = Scope(connection, syncMethods)
     }
 
     /** Detaches an externally owned connection without closing it (owner handles teardown). */
@@ -82,6 +86,6 @@ object NativeRPCFFIRuntime {
     }
 
     @JvmStatic fun close(scope: String) {
-        connections.remove(scope)?.let { onMain(it::close) }
+        connections.remove(scope)?.connection?.let { onMain(it::close) }
     }
 }

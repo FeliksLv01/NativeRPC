@@ -50,3 +50,44 @@ test('concurrent listeners share one native subscription and release it on final
   assert.deepEqual(h.requests, ['rpc.subscribe', 'rpc.unsubscribe']);
   await client.close();
 });
+
+test('binary methods receive original values, dynamic methods and events still use JSON', async t => {
+  const h = harness();
+  const client = h.open('page');
+  const params = {toJSON() { throw Error('Unexpected JSON encoding'); }};
+  globalThis.__nativeRPCBinary = {
+    hasMethod: (service, method, hash) => service === 'counter' && method === 'value' && hash !== 'stale',
+    callSync(scope, service, method, input) {
+      assert.deepEqual([scope, service, method], ['page', 'counter', 'value']);
+      assert.equal(input, params);
+      return input;
+    },
+    callAsync(...args) { return Promise.resolve(this.callSync(...args)); },
+  };
+  t.after(() => { delete globalThis.__nativeRPCBinary; });
+  assert.equal(client.callSync('counter.value', params), params);
+  assert.equal(await client.call('counter.value', params), params);
+  assert.equal(await client.call('dynamic.value'), 42);
+  assert.equal(await client.call('counter.value', undefined, 'stale'), 42);
+  assert.equal(client.callSync('dynamic.version'), '1');
+  const unsubscribe = await client.subscribe('counter.changed', () => {});
+  await unsubscribe();
+  assert.deepEqual(h.requests, ['dynamic.value', 'counter.value', 'dynamic.version', 'rpc.subscribe', 'rpc.unsubscribe']);
+  await client.close();
+});
+
+test('closing a binary call rejects once and releases its native callback', async t => {
+  const client = harness().open('page');
+  let complete, cancelled = 0;
+  globalThis.__nativeRPCBinary = {
+    hasMethod: () => true,
+    callAsync(scope, service, method, params, resolve) { complete = resolve; return () => ++cancelled; },
+  };
+  t.after(() => { delete globalThis.__nativeRPCBinary; });
+  const pending = client.call('counter.value');
+  await client.close();
+  await assert.rejects(pending, {code: -32005});
+  assert.equal(cancelled, 1);
+  complete(42);
+  assert.throws(() => client.callSync('counter.value'), {code: -32005});
+});

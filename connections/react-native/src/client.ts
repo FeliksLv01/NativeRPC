@@ -16,6 +16,28 @@ export class RPCError extends Error {
   }
 }
 
+function rpcError(error: unknown): unknown {
+  if (error instanceof Error && !(error instanceof RPCError) && 'code' in error && typeof error.code === 'number') {
+    return new RPCError(error.code, error.message);
+  }
+  return error;
+}
+
+interface BinaryBridge {
+  hasMethod(service: string, method: string, layoutHash?: string): boolean;
+  callSync(scope: string, service: string, method: string, params?: object): unknown;
+  callAsync(scope: string, service: string, method: string, params: object | undefined,
+    resolve: (value: unknown) => void, reject: (error: Error) => void): Promise<unknown> | (() => void) | void;
+}
+
+function binaryRoute(qualified: string, layoutHash?: string) {
+  const binary = (globalThis as typeof globalThis & {__nativeRPCBinary?: BinaryBridge}).__nativeRPCBinary;
+  const dot = qualified.indexOf('.');
+  if (!binary || dot < 1) return;
+  const service = qualified.slice(0, dot), method = qualified.slice(dot + 1);
+  if (service !== 'rpc' && binary.hasMethod(service, method, layoutHash)) return {binary, service, method};
+}
+
 interface Frame {
   id?: string;
   method?: string;
@@ -65,27 +87,44 @@ export class SurfaceClient {
     if (this.closed) throw new RPCError(-32005, 'Surface connection closed');
   }
 
-  callSync<T>(method: string, params?: object): T {
+  callSync<T>(method: string, params?: object, layoutHash?: string): T {
     this.ensureOpen();
+    const route = binaryRoute(method, layoutHash);
+    if (route) {
+      try { return route.binary.callSync(this.scope, route.service, route.method, params) as T; }
+      catch (error) { throw rpcError(error); }
+    }
     const id = String(++this.id);
     return result<T>(JSON.parse(this.module.dispatch(this.scope, JSON.stringify({id, method, params}), true)));
   }
 
-  async call<T>(method: string, params?: object): Promise<T> {
+  async call<T>(method: string, params?: object, layoutHash?: string): Promise<T> {
     this.ensureOpen();
     const id = String(++this.id);
+    const route = binaryRoute(method, layoutHash);
+    let cancel: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await new Promise<Frame>((resolve, reject) => {
         this.pending.set(id, {resolve, reject});
         timer = setTimeout(() => reject(new RPCError(-32004, 'RPC timed out: ' + method)), 30000);
+        if (route) {
+          const accept = (value: unknown) => resolve({result: value});
+          const operation = route.binary.callAsync(this.scope, route.service, route.method, params, accept, reject);
+          if (typeof operation === 'function') cancel = operation;
+          else if (operation) operation.then(accept, reject);
+          return;
+        }
         const immediate = this.module.dispatch(this.scope, JSON.stringify({id, method, params}), false);
         if (immediate) resolve(JSON.parse(immediate));
       });
       return result<T>(reply);
+    } catch (error) {
+      throw rpcError(error);
     } finally {
       clearTimeout(timer);
       this.pending.delete(id);
+      cancel?.();
     }
   }
 

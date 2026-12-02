@@ -33,7 +33,7 @@ public final class NativeRPCJSRuntime: NSObject, @unchecked Sendable {
             throw error
         }
         lock.withLock { sessions[id] = Session(connection: connection, syncMethods: syncMethods, emit: emit) }
-        NativeRPCFFIRuntime.shared.attachConnection(scope: id, connection: connection)
+        NativeRPCFFIRuntime.shared.attachConnection(scope: id, connection: connection, syncMethods: syncMethods)
         return id
     }
 

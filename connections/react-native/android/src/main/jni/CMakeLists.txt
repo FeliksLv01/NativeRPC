@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.22)
+project(nativerpc_rn LANGUAGES CXX)
+find_package(ReactAndroid REQUIRED CONFIG)
+find_package(fbjni REQUIRED CONFIG)
+find_package(nativerpc-sdk REQUIRED CONFIG)
+
+set(bridge "${CMAKE_CURRENT_SOURCE_DIR}/../../../../cpp")
+add_library(nativerpc_rn SHARED Installer.cpp "${bridge}/NativeRPCJSI.cpp" "${bridge}/NativeRPCMarshaller.cpp")
+target_compile_features(nativerpc_rn PRIVATE cxx_std_20)
+target_include_directories(nativerpc_rn PRIVATE "${bridge}")
+target_compile_definitions(nativerpc_rn PRIVATE NRPC_SCHEMA_HEADER="${NRPC_SCHEMA_HEADER}")
+target_link_libraries(nativerpc_rn PRIVATE ReactAndroid::reactnative ReactAndroid::jsi fbjni::fbjni nativerpc-sdk::native_rpc_ffi)

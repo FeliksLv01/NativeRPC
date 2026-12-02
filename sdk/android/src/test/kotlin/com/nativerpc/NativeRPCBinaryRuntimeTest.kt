@@ -87,6 +87,15 @@ class NativeRPCBinaryRuntimeTest {
         val jsRuntime = com.nativerpc.connection.NativeRPCJSRuntime()
         try {
             val scope = jsRuntime.open(NativeRPCConnectionType.REACT_NATIVE, listOf(name)) { _, _ -> }
+            val lazy = jsRuntime.open(NativeRPCConnectionType.REACT_NATIVE, emptyList()) { _, _ -> }
+            try {
+                NativeRPCFFIRuntime.stub(lazy).handleBinaryCallAsync(name, "increment", byteArrayOf())
+                assertEquals(NativeRPCErrorCode.METHOD_NOT_FOUND, assertThrows(NativeRPCError::class.java) {
+                    NativeRPCFFIRuntime.callBinarySync(lazy, name, "increment", byteArrayOf())
+                }.code)
+            } finally {
+                jsRuntime.close(lazy)
+            }
             // 1. Binary FFI increments to 1
             assertArrayEquals(byteArrayOf(1, 0, 0, 0), NativeRPCFFIRuntime.callBinarySync(scope, name, "increment", byteArrayOf()))
             // 2. JSON JSRuntime on same scope increments to 2

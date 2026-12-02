@@ -12,7 +12,11 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
     public static let shared = NativeRPCFFIRuntime()
 
     private let lock = NSRecursiveLock()
-    private var connections: [String: NativeRPCConnection] = [:]
+    private struct Scope {
+        let connection: NativeRPCConnection
+        let syncMethods: Set<String>?
+    }
+    private var connections: [String: Scope] = [:]
 
     private init() {}
 
@@ -33,7 +37,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
             connection.close()
             throw error
         }
-        lock.withLock { connections[scope] = connection }
+        lock.withLock { connections[scope] = Scope(connection: connection, syncMethods: nil) }
         return scope
     }
 
@@ -45,8 +49,12 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         payload: UnsafeRawBufferPointer
     ) throws -> Data {
         let stub: NativeRPCStub = try lock.withLock {
-            guard let conn = connections[scope], conn.isActive, let stub = conn.stub else {
+            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
                 throw NativeRPCError.connectionError("Connection closed")
+            }
+            let qualified = "\(service).\(method)"
+            if let allowed = entry.syncMethods, !allowed.contains(qualified) {
+                throw NativeRPCError.methodNotFound(qualified)
             }
             return stub
         }
@@ -61,7 +69,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         payload: Data
     ) async throws -> Data {
         let stub: NativeRPCStub = try lock.withLock {
-            guard let conn = connections[scope], conn.isActive, let stub = conn.stub else {
+            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
                 throw NativeRPCError.connectionError("Connection closed")
             }
             return stub
@@ -77,7 +85,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         jsonData: Data
     ) throws -> Data {
         let stub: NativeRPCStub = try lock.withLock {
-            guard let conn = connections[scope], conn.isActive, let stub = conn.stub else {
+            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
                 throw NativeRPCError.connectionError("Connection closed")
             }
             return stub
@@ -87,8 +95,8 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
 
     /// Attaches an externally owned connection (e.g., from `NativeRPCJSRuntime`) under `scope`
     /// so JSON, events, and binary FFI/JSI calls share the exact same `NativeRPCStub` and service state.
-    internal func attachConnection(scope: String, connection: NativeRPCConnection) {
-        lock.withLock { connections[scope] = connection }
+    internal func attachConnection(scope: String, connection: NativeRPCConnection, syncMethods: Set<String>) {
+        lock.withLock { connections[scope] = Scope(connection: connection, syncMethods: syncMethods) }
     }
 
     /// Detaches an externally owned connection without closing it (owner handles teardown).
@@ -97,7 +105,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
     }
 
     public func close(_ scope: String) {
-        guard let conn = lock.withLock({ connections.removeValue(forKey: scope) }) else { return }
+        guard let conn = lock.withLock({ connections.removeValue(forKey: scope)?.connection }) else { return }
         if Thread.isMainThread {
             MainActor.assumeIsolated { conn.close() }
         } else {

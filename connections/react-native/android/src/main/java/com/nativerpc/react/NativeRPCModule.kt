@@ -5,7 +5,23 @@ import com.facebook.react.uimanager.UIManagerHelper
 import com.nativerpc.connection.NativeRPCJSRuntime
 import com.nativerpc.core.NativeRPCConnectionType
 
-class NativeRPCModule(private val context: ReactApplicationContext) : NativeRPCSpec(context) {
+import com.facebook.proguard.annotations.DoNotStrip
+import com.facebook.react.turbomodule.core.interfaces.BindingsInstallerHolder
+import com.facebook.react.turbomodule.core.interfaces.TurboModuleWithJSIBindings
+import com.nativerpc.connection.NativeRPCFFIRuntime
+
+@DoNotStrip
+internal class BinaryNativeRPCModule(context: ReactApplicationContext) :
+    NativeRPCModule(context), TurboModuleWithJSIBindings {
+    init {
+        check(NativeRPCFFIRuntime.ensureLoaded()) { "NativeRPC FFI library unavailable" }
+        System.loadLibrary("nativerpc_rn")
+    }
+
+    @DoNotStrip external override fun getBindingsInstaller(): BindingsInstallerHolder
+}
+
+open class NativeRPCModule(private val context: ReactApplicationContext) : NativeRPCSpec(context) {
     private val runtime = NativeRPCJSRuntime()
     @Volatile private var invalidated = false
 

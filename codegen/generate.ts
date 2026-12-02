@@ -1,3 +1,4 @@
+import { cppSchema, typescriptLayout } from './cpp.ts';
 import type { CodegenConfig, ContractModule, ContractMethod, ContractField, ContractType, Documentation, Language, Platform } from './types.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -132,7 +133,11 @@ export function parseContracts(files: string[]): ContractModule[] {
   return modules;
 }
 
-export function renderContracts(modules: ContractModule[], language: Language, kotlinPackage = 'com.nativerpc.generated', options: { swiftAccess?: 'internal' | 'public'; binaryCodec?: boolean } = {}): string {
+export function renderContracts(modules: ContractModule[], language: Language, kotlinPackage = 'com.nativerpc.generated', options: { cppLayouts?: boolean; platform?: Platform; swiftAccess?: 'internal' | 'public'; binaryCodec?: boolean } = {}): string {
+  if (language === 'cpp') {
+    const template = fs.readFileSync(path.join(directory, 'templates/cpp.mustache'), 'utf8');
+    return Mustache.render(template, cppSchema(modules, options.platform ?? 'ios'));
+  }
   const binaryCodec = (options.binaryCodec ?? true) && language !== 'typescript';
   const models = new Map<string, ModelView>();
   let hasPlatformFields = false;
@@ -144,6 +149,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   const includesPlatform = (field: ContractField) => (language === 'dart' || language === 'typescript') || (field.platforms ?? allPlatforms).includes(language === 'swift' ? 'ios' : 'android');
   const conditional = (field: ContractField) => language === 'dart' && (field.platforms ?? allPlatforms).length === 1;
   const condition = (field: ContractField) => `_nativeRPCSupportsPlatform(TargetPlatform.${field.platforms![0] === 'ios' ? 'iOS' : 'android'})`;
+  const scalarLanguage = language;
   const primitives = {
     typescript: { string: 'string', number: 'number', boolean: 'boolean' },
     dart: { string: 'String', number: 'double', boolean: 'bool' },
@@ -153,7 +159,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   function type(value: ContractType | null): string {
     if (value == null) return (language === 'dart' || language === 'typescript') ? 'void' : language === 'swift' ? 'Void' : 'Unit';
     switch (value.kind) {
-      case 'basicType': return primitives[language][value.value];
+      case 'basicType': return primitives[scalarLanguage][value.value];
       case 'optionalType': return language === 'typescript' ? `${type(value.wrappedType)} | null` : `${type(value.wrappedType)}?`;
       case 'arrayType': {
         const item = type(value.elementType);
@@ -312,6 +318,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
       if (params) registerModel(params, method.parameters, method.paramsDocumentation);
       const resultType = type(method.returnType);
       return {
+        layout: options.cppLayouts ? typescriptLayout(method) : undefined,
         sync: !method.isAsync, name: method.name, ...docs(method.documentationMetadata, method.platforms), params, hasParams: !!params, resultType, isVoid: !method.returnType,
         decode: decode(method.returnType, 'result'),
         binaryDecode: binaryCodec && language === 'dart' ? binaryDecodeDart(method.returnType, 'NativeRPCBinaryReader(bytes)') : undefined,
@@ -338,7 +345,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   const template = fs.readFileSync(path.join(directory, 'templates', `${language}.mustache`), 'utf8');
   const activeServices = services.filter(service => service.methods.length || service.events.length);
   const rendered = Mustache.render(template, { models: [...models.values()], services: activeServices, kotlinPackage,
-    hasPlatformFields, publicSwift: options.swiftAccess === 'public', access: options.swiftAccess === 'public' ? 'public ' : '',
+    cppLayouts: options.cppLayouts, hasPlatformFields, publicSwift: options.swiftAccess === 'public', access: options.swiftAccess === 'public' ? 'public ' : '',
     binaryCodec,
     hasAndroidExecution: activeServices.some(service => service.methods.some(method => method.androidDispatcher)),
     hasPlatformGuards: hasPlatformFields || activeServices.some(service => [...service.methods, ...service.events].some(method => method.platformGuard)),
@@ -355,7 +362,7 @@ export function generate(configPath: string, check = false, options: { formatDar
   const modules = parseContracts(files);
   const serviceNames = new Set(modules.filter(module => module.customTags.rpcKind !== 'events').map(module => module.customTags.serviceName));
   const outputs = Object.entries(config.targets).flatMap(([language, configured]) => {
-    if (!['dart', 'swift', 'kotlin', 'typescript'].includes(language)) throw Error(`Unsupported target: ${language}`);
+    if (!['dart', 'swift', 'kotlin', 'typescript', 'cpp'].includes(language)) throw Error(`Unsupported target: ${language}`);
     const targets = typeof configured === 'string' ? [{ path: configured }] : Array.isArray(configured) ? configured : [configured];
     return targets.map(target => {
       if (!target || typeof target.path !== 'string' || !target.path.trim()) throw Error('Target requires a nonempty path');
@@ -364,8 +371,11 @@ export function generate(configPath: string, check = false, options: { formatDar
         throw Error(`Invalid target services: ${JSON.stringify(target.services)}`);
       }
       if (target.swiftAccess !== undefined && (language !== 'swift' || !['internal', 'public'].includes(target.swiftAccess))) throw Error('Invalid swiftAccess target');
+      if (target.platform !== undefined && (language !== 'cpp' || !allPlatforms.includes(target.platform))) throw Error('Invalid cpp platform');
       const selected = target.services ? modules.filter(module => target.services!.includes(module.customTags.serviceName ?? '')) : modules;
       const content = renderContracts(selected, language as Language, target.kotlinPackage ?? config.kotlinPackage, {
+        cppLayouts: language === 'typescript' && !!config.targets.cpp,
+        platform: target.platform,
         swiftAccess: target.swiftAccess,
         binaryCodec: target.binaryCodec ?? config.binaryCodec,
       });

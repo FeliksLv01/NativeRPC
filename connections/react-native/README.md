@@ -47,6 +47,23 @@ try {
 }
 ```
 
-A contract method returning `T` generates a synchronous TypeScript method. Implement it with `CallerFunction` and keep the handler short and thread-safe. It runs on the calling JS thread. A contract returning `Promise<T>` uses async dispatch and can use the normal UI-thread or background execution policy. Both paths use the service instance for the page. Data travels as JSON. Closing the page rejects outstanding JS calls and releases its subscriptions. Close the client during unmount, including when opening finishes after unmount.
+A contract method returning `T` generates a synchronous TypeScript method. Implement it with `CallerFunction` and keep the handler short and thread-safe. It runs on the calling JS thread. A contract returning `Promise<T>` uses async dispatch and can use the normal UI-thread or background execution policy. Both paths use the service instance for the page. The default transport uses JSON. Closing the page rejects outstanding JS calls and releases its subscriptions. Close the client during unmount, including when opening finishes after unmount.
 
 [CounterScreen.tsx](example/CounterScreen.tsx) handles mounting, cleanup and event delivery. To run it in a host, link the existing [Swift counter and DTOs](../flutter/native_rpc_flutter/example/ios/Runner/) or [Kotlin counter](../flutter/native_rpc_flutter/example/android/app/src/main/kotlin/com/nativerpc/native_rpc_example/CounterService.kt), register the service, and render the screen. Within an app, import the adapter from `@nativerpc/react-native`.
+
+## Optional binary JSI bridge
+
+Generate the native bindings, TypeScript client and C++ header from the same contract. Add a `cpp` target for each platform to the codegen config, for example:
+
+```json
+"cpp": [
+  {"platform": "ios", "path": "./ios/NativeRPCSchema.generated.hpp"},
+  {"platform": "android", "path": "./android/NativeRPCSchema.generated.hpp"}
+]
+```
+
+A jointly generated TypeScript client passes the platform-specific method layout hash to the runtime. Unknown methods and hash mismatches use JSON before dispatch. Handwritten two-argument calls use the installed native schema. Include only services with matching native binary handlers, using the target's `services` filter when needed. Events use the existing connection.
+
+On iOS, add `cpp/NativeRPCJSI.cpp` and `cpp/NativeRPCMarshaller.cpp` to the same target as `RCTNativeRPC.mm`. Add the adapter's `cpp` directory and the generated header directory to Header Search Paths. Define `NRPC_SCHEMA_HEADER` as the C string literal `"NativeRPCSchema.generated.hpp"` for that target.
+
+On Android, set the Gradle project property `nativeRPCBinarySchema` to the Android header path (absolute or relative to the Gradle root). This enables the adapter's JNI installer and links the SDK's existing FFI shared library through Prefab.

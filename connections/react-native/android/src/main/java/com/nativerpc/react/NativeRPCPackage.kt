@@ -7,8 +7,12 @@ import com.facebook.react.module.model.ReactModuleInfo
 import com.facebook.react.module.model.ReactModuleInfoProvider
 
 class NativeRPCPackage : BaseReactPackage() {
-    override fun getModule(name: String, context: ReactApplicationContext): NativeModule? =
-        if (name == NativeRPCSpec.NAME) NativeRPCModule(context) else null
+    override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
+        when {
+            name != NativeRPCSpec.NAME -> null
+            BuildConfig.BINARY_SCHEMA -> BinaryNativeRPCModule(reactContext)
+            else -> NativeRPCModule(reactContext)
+        }
 
     override fun getReactModuleInfoProvider() = ReactModuleInfoProvider {
         mapOf(NativeRPCSpec.NAME to ReactModuleInfo(

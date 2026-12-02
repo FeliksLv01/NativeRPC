@@ -10,10 +10,23 @@ react {
     codegenJavaPackageName = 'com.nativerpc.react'
 }
 
+def binarySchema = providers.gradleProperty('nativeRPCBinarySchema').orNull
+
 android {
+    buildFeatures { buildConfig true }
+    if (binarySchema) {
+        buildFeatures { prefab true }
+        externalNativeBuild { cmake { path file('src/main/jni/CMakeLists.txt') } }
+    }
     namespace 'com.nativerpc.react'
     compileSdk rootProject.ext.compileSdkVersion
-    defaultConfig { minSdk rootProject.ext.minSdkVersion }
+    defaultConfig {
+        minSdk rootProject.ext.minSdkVersion
+        buildConfigField 'boolean', 'BINARY_SCHEMA', binarySchema ? 'true' : 'false'
+        if (binarySchema) {
+            externalNativeBuild { cmake { arguments "-DNRPC_SCHEMA_HEADER=" + rootProject.file(binarySchema).absolutePath, "-DANDROID_STL=c++_shared" } }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

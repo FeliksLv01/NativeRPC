@@ -13,6 +13,11 @@ plugins {
 android {
     namespace = "com.nativerpc"
     compileSdk = 35
+    if (providers.gradleProperty("nativeRPCBinarySchema").isPresent) {
+        buildFeatures.prefabPublishing = true
+        prefab.create("native_rpc_ffi")
+        defaultConfig.externalNativeBuild.cmake.arguments += "-DANDROID_STL=c++_shared"
+    }
 
     defaultConfig {
         minSdk = 21

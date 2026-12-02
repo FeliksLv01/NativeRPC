@@ -28,7 +28,7 @@ class NativeRPCJSRuntime {
             throw error
         }
         synchronized(sessions) { sessions[id] = Session(connection, syncMethods, emit) }
-        NativeRPCFFIRuntime.attachConnection(id, connection)
+        NativeRPCFFIRuntime.attachConnection(id, connection, syncMethods)
         return id
     }
 
