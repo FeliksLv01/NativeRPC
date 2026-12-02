@@ -9,8 +9,11 @@ import native_rpc_flutter
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Discover all @RPCServiceRegister services (such as CounterRPCService)
     NativeRPCServiceCenter.shared.autoScan()
+    #if targetEnvironment(simulator)
+    // Flutter CLI builds can target host macro executables at the simulator SDK.
+    NativeRPCServiceCenter.shared.register(CounterRPCService.self)
+    #endif
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }

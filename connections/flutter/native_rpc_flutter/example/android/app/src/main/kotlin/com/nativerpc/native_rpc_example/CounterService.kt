@@ -3,6 +3,8 @@ package com.nativerpc.native_rpc_example
 import com.nativerpc.core.NativeRPCError
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.core.RPCServiceRegister
+import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.STRING
+import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.UNIT
 import com.nativerpc.dsl.serviceDefinition
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
@@ -37,7 +39,7 @@ class CounterService : NativeRPCService() {
     private var count: Int = 0
 
     override fun definition() = serviceDefinition {
-        CallerFunction<String>("getVersion", resultSerializer = serializer<String>()) { "1" }
+        CallerFunction<String>("getVersion", resultSerializer = serializer<String>(), binaryParamsCodec = UNIT, binaryResultCodec = STRING) { "1" }
         Constant("initialValue") { 0 }
         Constant("maxValue") { 1000 }
 

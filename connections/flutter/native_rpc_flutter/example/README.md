@@ -2,7 +2,7 @@
 
 Demonstrates:
 - Flutter -> Native RPC calls (sync & async) and `counter.countChanged` event stream via `native_rpc_flutter`
-- iOS `@RPCServiceRegister("counter")` Swift Macro + `NativeRPCServiceCenter.shared.autoScan()` (SwiftPM)
+- iOS `@RPCServiceRegister("counter")` Swift macro and service discovery on devices, with explicit counter registration on the simulator for Flutter CLI builds
 - Android `@RPCServiceRegister("counter")` + `@RPCServiceRegistryRoot` KSP auto-registration (`NativeRPCGeneratedServiceRegistry.registerAll()`)
 - Native WebView integration (`WebViewNativeRPCConnection` on iOS, `WebViewNativeRPCBridge` on Android) hosting `examples/web-counter`
 

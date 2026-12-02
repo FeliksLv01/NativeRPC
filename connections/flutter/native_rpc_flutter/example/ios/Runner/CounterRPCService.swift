@@ -1,9 +1,14 @@
 import Foundation
 import NativeRPCKit
 
-/// Counter service registered automatically via the `@RPCServiceRegister` macro.
+#if !targetEnvironment(simulator)
 @RPCServiceRegister("counter")
+#endif
 final class CounterRPCService: NativeRPCService, @unchecked Sendable {
+    #if targetEnvironment(simulator)
+    override class var serviceName: String { "counter" }
+    #endif
+
     private var count: Int = 0
 
     @ServiceDefinitionBuilder
