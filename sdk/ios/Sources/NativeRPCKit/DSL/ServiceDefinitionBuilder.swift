@@ -16,8 +16,13 @@ private struct SendableAnyBox: @unchecked Sendable {
 
 // MARK: - Service Definition Container
 
-/// Runtime container that stores all definitions for a service
-public final class ServiceDefinitionContainer {
+/// Runtime container that stores all definitions for a service.
+///
+/// Note: Marked `@unchecked Sendable` because the container is built once when a
+/// service instance is created and then shared across async RPC handling paths.
+/// Framework code must treat it as read-only after publication, except during
+/// connection teardown.
+public final class ServiceDefinitionContainer: @unchecked Sendable {
     
     /// The service name
     public private(set) var serviceName: String = ""
@@ -120,6 +125,16 @@ public final class ServiceDefinitionContainer {
         return syncFunctions[method] != nil || asyncFunctions[method] != nil
     }
     
+    var callerFunctions: [String: AnySyncFunction] { syncFunctions.filter { $0.value.allowsCallerSync } }
+
+    func syncFunction(named method: String) -> AnySyncFunction? {
+        syncFunctions[method]
+    }
+
+    func asyncFunction(named method: String) -> AnyAsyncFunction? {
+        asyncFunctions[method]
+    }
+
     /// Check if the method is asynchronous
     public func isAsync(method: String) -> Bool {
         return asyncFunctions[method] != nil
@@ -184,6 +199,7 @@ public final class ServiceDefinitionContainer {
     }
     
     /// Trigger start observing callbacks
+    @MainActor
     public func startObserving(event: String? = nil, params: [String: Any]? = nil) {
         // Call global callbacks (nil key)
         if let globalCallbacks = startObservingCallbacks[nil] {
@@ -217,6 +233,7 @@ public final class ServiceDefinitionContainer {
     }
     
     /// Trigger stop observing callbacks
+    @MainActor
     public func stopObserving(event: String? = nil) {
         if let globalCallbacks = stopObservingCallbacks[nil] {
             for callback in globalCallbacks {
@@ -234,6 +251,7 @@ public final class ServiceDefinitionContainer {
     // MARK: - Lifecycle
     
     /// Trigger a lifecycle event
+    @MainActor
     public func triggerLifecycle(_ type: LifecycleType) {
         guard let callbacks = lifecycleCallbacks[type] else { return }
         for callback in callbacks {
@@ -255,6 +273,7 @@ public final class ServiceDefinitionContainer {
     /// After teardown, the container is inert — method calls return not-found,
     /// events return false, and lifecycle/observing callbacks are no-ops.
     /// This breaks any strong references closures may hold to external objects.
+    @MainActor
     public func teardown() {
         syncFunctions.removeAll()
         asyncFunctions.removeAll()

@@ -1,32 +1,32 @@
 // build.gradle.kts
 // NativeRPC Android SDK
 //
-// This is a connection-agnostic SDK with NO Flutter dependencies.
-// Flutter-specific connection implementations (FlutterMethodChannelConnection)
-// are in the Flutter plugin: connections/flutter/native_rpc_flutter/android/
+// Standalone, connection-agnostic Android SDK with zero Flutter dependencies.
+// KSP auto-registration processor lives in `sdk/android/processor` (`:processor`).
 
 plugins {
     id("com.android.library")
-    kotlin("android")
-    kotlin("plugin.serialization") version "1.9.21"
-}
-
-repositories {
-    google()
-    mavenCentral()
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
-    namespace = "com.itoken.team.nativerpc"
-    compileSdk = 34
-    
+    namespace = "com.nativerpc"
+    compileSdk = 35
+
     defaultConfig {
         minSdk = 21
-        
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
-    
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -36,16 +36,12 @@ android {
             )
         }
     }
-    
+
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
     }
-    
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
-    
+
     sourceSets {
         getByName("main") {
             java.srcDirs("src/main/kotlin")
@@ -56,19 +52,23 @@ android {
     }
 }
 
+// RN configures its subprojects for Java 17; standalone and Flutter hosts use Java 11.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(provider {
+            org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(android.compileOptions.targetCompatibility.toString())
+        })
+    }
+}
+
 dependencies {
-    // Kotlin
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.21")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")
-    
-    // JSON parsing for Codable-style params (reflection-based, no annotations needed)
-    implementation("com.google.code.gson:gson:2.10.1")
-    
-    // Testing
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("com.google.code.gson:gson:2.11.0")
+
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
-    
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }

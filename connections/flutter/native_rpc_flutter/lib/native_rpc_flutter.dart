@@ -1,9 +1,10 @@
-library native_rpc_flutter;
+/// NativeRPC Flutter Plugin
+///
+/// Transport client and typed decoding helpers for communicating with
+/// NativeRPC iOS and Android services over a dedicated `BasicMessageChannel`.
+library;
 
-// Export the NativeRPC singleton API
+export 'src/binary_codec.dart';
+export 'src/client.dart';
+export 'src/ffi_client.dart';
 export 'src/native_rpc.dart';
-
-// Export low-level types (for custom connections)
-export 'src/runtime/native_rpc_connection.dart';
-export 'src/runtime/native_rpc_message.dart';
-export 'src/connection/method_channel_connection.dart';

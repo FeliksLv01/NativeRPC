@@ -2,22 +2,26 @@ name: native_rpc_flutter
 version: 2.0.0
 publish_to: 'none'
 
-description: NativeRPC Flutter plugin - Simple RPC framework for Flutter with native iOS/Android services
+description: NativeRPC Flutter plugin - BasicMessageChannel transport for NativeRPC with native iOS (SwiftPM) and Android services
 
 environment:
-  sdk: ^3.0.0
-  flutter: '>=3.10.0'
+  sdk: ^3.1.0
+  flutter: '>=3.24.0'
 
 dependencies:
   flutter:
     sdk: flutter
-  uuid: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
 
 flutter:
   plugin:
     platforms:
       android:
-        package: com.itoken.team.nativerpc
-        pluginClass: NativeRpcPlugin
+        package: com.nativerpc.flutter
+        pluginClass: NativeRPCFlutterPlugin
       ios:
-        pluginClass: NativeRpcPlugin
+        pluginClass: NativeRPCFlutterPlugin

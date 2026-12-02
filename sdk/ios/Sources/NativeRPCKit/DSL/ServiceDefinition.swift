@@ -35,9 +35,16 @@ public protocol AnyServiceDefinitionElement: AnyDefinition {}
 public protocol AnySyncFunction: AnyServiceDefinitionElement {
     var name: String { get }
     var argumentsCount: Int { get }
+    var allowsCallerSync: Bool { get }
     /// Whether to run on MainActor (default: true for UI safety)
     var requiresMainActor: Bool { get }
     func call(args: [Any]) throws -> Any?
+    func callBinary(payload: UnsafeRawBufferPointer) throws -> Data?
+}
+
+extension AnySyncFunction {
+    public var allowsCallerSync: Bool { false }
+    public func callBinary(payload: UnsafeRawBufferPointer) throws -> Data? { nil }
 }
 
 /// Type-erased protocol for async functions
@@ -47,6 +54,11 @@ public protocol AnyAsyncFunction: AnyServiceDefinitionElement {
     var queue: DispatchQueue? { get }
     var requiresMainActor: Bool { get }
     func call(args: [Any]) async throws -> Any?
+    func callBinary(payload: Data) async throws -> Data?
+}
+
+extension AnyAsyncFunction {
+    public func callBinary(payload: Data) async throws -> Data? { nil }
 }
 
 // MARK: - Sync Function Definition
@@ -58,6 +70,7 @@ public protocol AnyAsyncFunction: AnyServiceDefinitionElement {
 public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnySyncFunction {
     public let name: String
     public let argumentsCount: Int
+    public internal(set) var allowsCallerSync = false
     private let body: (Params) throws -> R
     
     /// Whether to run on MainActor (default: true for UI safety)
@@ -73,6 +86,24 @@ public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnyS
         let params: Params = try decodeParams(from: args)
         let result = try body(params)
         return try encodeResult(result)
+    }
+
+    public func callBinary(payload: UnsafeRawBufferPointer) throws -> Data? {
+        guard let decodableType = Params.self as? any NativeRPCBinaryDecodable.Type,
+              R.self is any NativeRPCBinaryEncodable.Type else {
+            return nil
+        }
+        var reader = NativeRPCBinaryReader(buffer: payload)
+        guard let params = try decodableType.init(fromBinary: &reader) as? Params else {
+            throw NativeRPCError.invalidParams("Failed to decode binary params for \(name)")
+        }
+        let result = try body(params)
+        guard let encodable = result as? any NativeRPCBinaryEncodable else {
+            return nil
+        }
+        let writer = NativeRPCBinaryWriter()
+        encodable.encodeBinary(to: writer)
+        return writer.toData()
     }
     
     private func decodeParams(from args: [Any]) throws -> Params {
@@ -132,24 +163,18 @@ public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnyS
 /// Asynchronous function definition with Codable params support
 /// Supports Swift async/await
 ///
-/// Note: Marked `@unchecked Sendable` because the `body` closure is captured
-/// and may be called from different isolation contexts.
-/// Safety invariant: Callers ensure arguments/results are safe to pass across boundaries.
+/// Parameters, results and executable closures are Sendable across actor boundaries.
 ///
-/// **Threading**: By default, async functions run on the main thread (MainActor) for UI safety,
-/// consistent with `SyncFunctionDefinition`. The `@MainActor` isolation is baked into the
-/// stored closure at init time, so calling the body from any context will automatically
-/// dispatch to MainActor.
-///
-/// Use `init(name:argumentsCount:backgroundBody:)` or `BackgroundAsyncFunction()` DSL
-/// to create functions that run on the cooperative thread pool instead.
-public final class AsyncFunctionDefinition<Params: Decodable, R: Encodable & Sendable>: AnyAsyncFunction, @unchecked Sendable {
+/// **Threading**: `AsyncFunction()` bodies run on MainActor by default for UI
+/// safety. Use `BackgroundAsyncFunction()` for work that should run without
+/// actor isolation.
+public final class AsyncFunctionDefinition<Params: Decodable & Sendable, R: Encodable & Sendable>: AnyAsyncFunction, Sendable {
     public let name: String
     public let argumentsCount: Int
     
-    /// The body closure — MainActor dispatch is baked in for MainActor bodies.
-    /// For background bodies, this is the raw closure without actor isolation.
-    private let body: (Params) async throws -> R
+    /// The body closure. MainActor dispatch is baked in for MainActor bodies.
+    /// For non-isolated bodies, this is the raw closure.
+    private let body: @Sendable (Params) async throws -> R
     
     /// Queue (always nil in v2.3+, kept for protocol compatibility)
     public var queue: DispatchQueue? { nil }
@@ -157,7 +182,7 @@ public final class AsyncFunctionDefinition<Params: Decodable, R: Encodable & Sen
     /// Whether this function runs on MainActor
     public let requiresMainActor: Bool
     
-    /// Create a MainActor-isolated async function (default).
+    /// Create a MainActor-isolated async function.
     ///
     /// The body closure is guaranteed to run entirely on MainActor, including
     /// after any `await` suspension points within the closure.
@@ -166,38 +191,25 @@ public final class AsyncFunctionDefinition<Params: Decodable, R: Encodable & Sen
     ///   - name: The function name
     ///   - argumentsCount: Number of arguments (0 or 1)
     ///   - body: The `@MainActor` async closure to execute
-    public init(name: String, argumentsCount: Int, body: @MainActor @escaping (Params) async throws -> R) {
+    public init(name: String, argumentsCount: Int, body: @MainActor @Sendable @escaping (Params) async throws -> R) {
         self.name = name
         self.argumentsCount = argumentsCount
         self.requiresMainActor = true
-        // Wrap the @MainActor closure in a non-isolated wrapper.
-        // When this wrapper calls the captured @MainActor closure,
-        // Swift will automatically dispatch to MainActor — this is guaranteed
-        // by Swift's actor isolation model.
-        //
-        // Note: Swift 6 may warn about non-Sendable Params/R crossing isolation
-        // boundaries. This is safe because Params are decoded from JSON (value-like)
-        // and results are encoded back to JSON before leaving this context.
-        // Use nonisolated(unsafe) on the captured body to suppress Swift 6
-        // Sendable warnings when crossing the isolation boundary.
-        // This is safe because Params/R are decoded from/encoded to JSON (value-like).
-        nonisolated(unsafe) let safeBody = body
         self.body = { params in
-            nonisolated(unsafe) let safeParams = params
-            return try await safeBody(safeParams)
+            try await body(params)
         }
     }
     
-    /// Create a background async function.
+    /// Create a non-isolated async function.
     ///
-    /// The body closure runs on the cooperative thread pool without actor isolation.
+    /// The body closure runs without actor isolation.
     /// Use this for CPU-intensive operations that don't touch UI.
     ///
     /// - Parameters:
     ///   - name: The function name
     ///   - argumentsCount: Number of arguments (0 or 1)
-    ///   - backgroundBody: The async closure to execute on the cooperative thread pool
-    public init(name: String, argumentsCount: Int, backgroundBody: @escaping (Params) async throws -> R) {
+    ///   - backgroundBody: The async closure to execute
+    public init(name: String, argumentsCount: Int, backgroundBody: @Sendable @escaping (Params) async throws -> R) {
         self.name = name
         self.argumentsCount = argumentsCount
         self.requiresMainActor = false
@@ -208,6 +220,26 @@ public final class AsyncFunctionDefinition<Params: Decodable, R: Encodable & Sen
         let params: Params = try decodeParams(from: args)
         let result = try await body(params)
         return try encodeResult(result)
+    }
+
+    public func callBinary(payload: Data) async throws -> Data? {
+        guard let decodableType = Params.self as? any NativeRPCBinaryDecodable.Type,
+              R.self is any NativeRPCBinaryEncodable.Type else {
+            return nil
+        }
+        let params: Params = try NativeRPCBinaryReader.withData(payload) { reader in
+            guard let decoded = try decodableType.init(fromBinary: &reader) as? Params else {
+                throw NativeRPCError.invalidParams("Failed to decode binary params for \(name)")
+            }
+            return decoded
+        }
+        let result = try await body(params)
+        guard let encodable = result as? any NativeRPCBinaryEncodable else {
+            return nil
+        }
+        let writer = NativeRPCBinaryWriter()
+        encodable.encodeBinary(to: writer)
+        return writer.toData()
     }
     
     private func decodeParams(from args: [Any]) throws -> Params {

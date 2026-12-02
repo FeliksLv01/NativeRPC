@@ -29,7 +29,11 @@ protocol NativeRPCStubDelegate: AnyObject {
 /// ```
 ///
 /// No cycle: service does not reference definition or holder.
-struct ServiceHolder {
+/// Note: Marked `@unchecked Sendable` because this immutable holder is published
+/// by the stub after service creation. The service instance is only used through
+/// framework-controlled RPC paths, and the definition container is immutable
+/// after publication except during teardown.
+struct ServiceHolder: @unchecked Sendable {
     let service: NativeRPCService
     let definition: ServiceDefinitionContainer
 }
@@ -59,6 +63,7 @@ final class NativeRPCStub: @unchecked Sendable {
     
     /// Service holders for this connection, keyed by service name.
     /// Each holder owns both the service instance and its definition.
+    @MainActor private var closed = false
     private var holders: [String: ServiceHolder] = [:]
     
     /// Event subscriptions for this connection: [eventFullName: referenceCount]
@@ -90,7 +95,7 @@ final class NativeRPCStub: @unchecked Sendable {
     private var interceptors: NativeRPCInterceptorChain {
         NativeRPCServiceCenter.shared.interceptors
     }
-    
+
     // MARK: - Initialization
     
     /// Create a new stub for a connection
@@ -114,7 +119,9 @@ final class NativeRPCStub: @unchecked Sendable {
     /// - Parameter name: The service name
     /// - Returns: The service holder (service + definition)
     /// - Throws: `NativeRPCError` if service not found or connection type not supported
+    @MainActor
     func holder(named name: String) throws -> ServiceHolder {
+        guard !closed else { throw NativeRPCError.connectionError("Connection closed") }
         // Check if holder already exists
         var existingHolder: ServiceHolder?
         queue.sync {
@@ -230,7 +237,7 @@ final class NativeRPCStub: @unchecked Sendable {
                         params: request.params
                     )
                     interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-                    handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
+                    await handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
                     
                 case .unsubscribe(let request):
                     let requestInfo = NativeRPCRequestInfo(
@@ -261,7 +268,7 @@ final class NativeRPCStub: @unchecked Sendable {
         // Get the holder (creates service + definition if needed)
         let holder: ServiceHolder
         do {
-            holder = try self.holder(named: serviceName)
+            holder = try await self.holder(named: serviceName)
         } catch let error as NativeRPCError {
             let duration = Date().timeIntervalSince(startTime)
             let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
@@ -327,7 +334,7 @@ final class NativeRPCStub: @unchecked Sendable {
     }
     
     /// Handle a subscribe request
-    private func handleSubscribe(_ request: NativeRPCSubscribeRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) {
+    private func handleSubscribe(_ request: NativeRPCSubscribeRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) async {
         let serviceName = request.service
         let eventName = request.eventName
         let eventFullName = request.event
@@ -335,7 +342,7 @@ final class NativeRPCStub: @unchecked Sendable {
         // Get the holder (creates service + definition if needed)
         let holder: ServiceHolder
         do {
-            holder = try self.holder(named: serviceName)
+            holder = try await self.holder(named: serviceName)
         } catch let error as NativeRPCError {
             let duration = Date().timeIntervalSince(startTime)
             let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
@@ -372,9 +379,7 @@ final class NativeRPCStub: @unchecked Sendable {
             self.subscriptions[eventFullName] = currentCount + 1
             
             // Notify definition if this is the first subscriber
-            if isFirstSubscriber {
-                definition.startObserving(event: eventName, params: request.params)
-            }
+            let shouldStartObserving = isFirstSubscriber
             
             // Notify interceptors
             let duration = Date().timeIntervalSince(startTime)
@@ -384,6 +389,12 @@ final class NativeRPCStub: @unchecked Sendable {
             // Send success response
             let response = NativeRPCResponse(id: request.id, result: true)
             self.sendResponse(response, responseInfo: responseInfo, requestInfo: requestInfo)
+
+            if shouldStartObserving {
+                Task { @MainActor in
+                    definition.startObserving(event: eventName, params: request.params)
+                }
+            }
         }
     }
     
@@ -399,14 +410,15 @@ final class NativeRPCStub: @unchecked Sendable {
             // Decrement subscription count
             let currentCount = self.subscriptions[eventFullName] ?? 0
             let newCount = max(0, currentCount - 1)
-            self.subscriptions[eventFullName] = newCount
-            
-            let noMoreSubscribers = newCount == 0
+            let noMoreSubscribers = currentCount > 0 && newCount == 0
+            if newCount == 0 {
+                self.subscriptions.removeValue(forKey: eventFullName)
+            } else {
+                self.subscriptions[eventFullName] = newCount
+            }
             
             // Notify definition if no more subscribers
-            if noMoreSubscribers, let holder = self.holders[serviceName] {
-                holder.definition.stopObserving(event: eventName)
-            }
+            let definition = noMoreSubscribers ? self.holders[serviceName]?.definition : nil
             
             // Notify interceptors
             let duration = Date().timeIntervalSince(startTime)
@@ -416,6 +428,12 @@ final class NativeRPCStub: @unchecked Sendable {
             // Send success response
             let response = NativeRPCResponse(id: request.id, result: true)
             self.sendResponse(response, responseInfo: responseInfo, requestInfo: requestInfo)
+
+            if let definition {
+                Task { @MainActor in
+                    definition.stopObserving(event: eventName)
+                }
+            }
         }
     }
     
@@ -522,6 +540,7 @@ final class NativeRPCStub: @unchecked Sendable {
     // MARK: - Lifecycle
     
     /// Notify all services that app entered foreground
+    @MainActor
     func onAppForeground() {
         queue.sync {
             for holder in holders.values {
@@ -531,6 +550,7 @@ final class NativeRPCStub: @unchecked Sendable {
     }
     
     /// Notify all services that app entered background
+    @MainActor
     func onAppBackground() {
         queue.sync {
             for holder in holders.values {
@@ -542,7 +562,9 @@ final class NativeRPCStub: @unchecked Sendable {
     /// Shutdown the stub and destroy all service instances
     ///
     /// Call this when the connection closes.
+    @MainActor
     func shutdown() {
+        closed = true
         // Capture context before barrier to avoid race
         let ctx = interceptorContext
         
@@ -592,5 +614,207 @@ final class NativeRPCStub: @unchecked Sendable {
             result = subscriptions.filter { $0.value > 0 }.map { $0.key }
         }
         return result.sorted()
+    }
+
+    // MARK: - Binary & Direct Sync Dispatch (Through Stub & Interceptors)
+
+    /// Thread-safe read of an already-instantiated ServiceHolder (for caller-thread sync dispatch).
+    func cachedHolder(named name: String) -> ServiceHolder? {
+        queue.sync { holders[name] }
+    }
+
+    /// Dispatches a synchronous binary RPC call through this Stub and its interceptors.
+    /// The target service must be pre-warmed (via `holder(named:)`) and the method must
+    /// support binary codec (`NativeRPCBinaryCodable`) and `allowsCallerSync`.
+    func handleBinaryCallSync(
+        service serviceName: String,
+        method methodName: String,
+        payload: UnsafeRawBufferPointer
+    ) throws -> Data {
+        let startTime = Date()
+        let fullMethod = "\(serviceName).\(methodName)"
+        let requestInfo = NativeRPCRequestInfo(
+            id: "ffi",
+            method: fullMethod,
+            service: serviceName,
+            methodName: methodName,
+            type: .call,
+            params: nil
+        )
+        interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+
+        do {
+            guard let holder = cachedHolder(named: serviceName) else {
+                throw NativeRPCError.serviceNotFound(serviceName)
+            }
+            guard let function = holder.definition.syncFunction(named: methodName),
+                  function.allowsCallerSync else {
+                throw NativeRPCError.methodNotFound(methodName, service: serviceName)
+            }
+            guard let data = try function.callBinary(payload: payload) else {
+                throw NativeRPCError.internalError("Binary codec not supported for \(fullMethod)")
+            }
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.success(id: "ffi", result: nil, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            return data
+        } catch let error as NativeRPCError {
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi", error: error, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw error
+        } catch {
+            let rpcError = NativeRPCError.internalError(error.localizedDescription)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi", error: rpcError, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw rpcError
+        }
+    }
+
+    /// Dispatches an asynchronous binary RPC call through this Stub and its interceptors.
+    /// Lazily creates the service holder on MainActor if needed, and supports both
+    /// `AsyncFunction` / `BackgroundAsyncFunction` and `Function` / `CallerFunction`.
+    func handleBinaryCallAsync(
+        service serviceName: String,
+        method methodName: String,
+        payload: Data
+    ) async throws -> Data {
+        let startTime = Date()
+        let fullMethod = "\(serviceName).\(methodName)"
+        let requestInfo = NativeRPCRequestInfo(
+            id: "ffi-async",
+            method: fullMethod,
+            service: serviceName,
+            methodName: methodName,
+            type: .call,
+            params: nil
+        )
+        interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+
+        do {
+            let holder = try await self.holder(named: serviceName)
+            let data: Data
+            if let asyncFn = holder.definition.asyncFunction(named: methodName) {
+                guard let encoded = try await asyncFn.callBinary(payload: payload) else {
+                    throw NativeRPCError.internalError("Binary codec not supported for \(fullMethod)")
+                }
+                data = encoded
+            } else if let syncFn = holder.definition.syncFunction(named: methodName) {
+                if syncFn.requiresMainActor {
+                    nonisolated(unsafe) let capturedFn = syncFn
+                    data = try await MainActor.run {
+                        try payload.withUnsafeBytes { raw in
+                            guard let encoded = try capturedFn.callBinary(payload: raw) else {
+                                throw NativeRPCError.internalError("Binary codec not supported for \(fullMethod)")
+                            }
+                            return encoded
+                        }
+                    }
+                } else {
+                    data = try payload.withUnsafeBytes { raw in
+                        guard let encoded = try syncFn.callBinary(payload: raw) else {
+                            throw NativeRPCError.internalError("Binary codec not supported for \(fullMethod)")
+                        }
+                        return encoded
+                    }
+                }
+            } else {
+                throw NativeRPCError.methodNotFound(methodName, service: serviceName)
+            }
+
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.success(id: "ffi-async", result: nil, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            return data
+        } catch let error as NativeRPCError {
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi-async", error: error, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw error
+        } catch {
+            let rpcError = NativeRPCError.internalError(error.localizedDescription)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi-async", error: rpcError, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw rpcError
+        }
+    }
+
+    /// Dispatches a synchronous JSON RPC call through this Stub and its interceptors
+    /// (same 4-pass JSON pipeline as standard RPC, exposed for apples-to-apples comparison).
+    func handleJSONCallSync(
+        service serviceName: String,
+        method methodName: String,
+        jsonData: Data
+    ) throws -> Data {
+        let startTime = Date()
+        let fullMethod = "\(serviceName).\(methodName)"
+        let params: Any? = jsonData.isEmpty ? nil : try JSONSerialization.jsonObject(with: jsonData, options: [.fragmentsAllowed])
+        let requestInfo = NativeRPCRequestInfo(
+            id: "ffi",
+            method: fullMethod,
+            service: serviceName,
+            methodName: methodName,
+            type: .call,
+            params: params
+        )
+        interceptors.willProcessRequest(requestInfo, context: interceptorContext)
+
+        do {
+            guard let holder = cachedHolder(named: serviceName) else {
+                throw NativeRPCError.serviceNotFound(serviceName)
+            }
+            guard let function = holder.definition.syncFunction(named: methodName),
+                  function.allowsCallerSync else {
+                throw NativeRPCError.methodNotFound(methodName, service: serviceName)
+            }
+            let args: [Any] = params.map { [$0] } ?? []
+            let result = try function.call(args: args)
+            let response = NativeRPCResponse(id: "ffi", result: result)
+            let encoded = try encoder.encode(response)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.success(id: "ffi", result: result, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            return encoded
+        } catch let error as NativeRPCError {
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi", error: error, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw error
+        } catch {
+            let rpcError = NativeRPCError.internalError(error.localizedDescription)
+            let duration = Date().timeIntervalSince(startTime)
+            interceptors.didProcessRequest(
+                NativeRPCResponseInfo.failure(id: "ffi", error: rpcError, duration: duration),
+                for: requestInfo,
+                context: interceptorContext
+            )
+            throw rpcError
+        }
     }
 }
