@@ -2,7 +2,7 @@
 
 Flutter transport plugin for [NativeRPC](https://github.com/FeliksLv01/NativeRPC).
 
-Provides a dedicated `BasicMessageChannel<String?>("native_rpc")` with explicit `reset`/`close` session handshake, ref-counted event streams, interactive `waitForUser` scoping, and dual-platform iOS (pure SwiftPM) & Android (`com.nativerpc`) adapters.
+Provides a high-performance **`dart:ffi` + Positional Binary** transport (`NativeRPCFFIClient` over 6 fixed C ABI symbols on iOS SwiftPM and Android JNI `libnative_rpc_ffi.so`, supporting both synchronous and asynchronous calls through `NativeRPCStub`) with automatic fallback to a dedicated `BasicMessageChannel<String?>("native_rpc")` (single-pass JSON parsing, `reset`/`close` handshake, ref-counted event streams, interactive `waitForUser` scoping, and Android `NativeRPCHost` adapters).
 
 ## Installation
 

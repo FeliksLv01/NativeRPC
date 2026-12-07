@@ -1,20 +1,21 @@
 # NativeRPC
 
-NativeRPC 是一个**协议优先、SDK 隔离的跨端 RPC 框架**，提供独立的 iOS（纯 SwiftPM + Swift Macros）和 Android（Kotlin + KSP 自动注册）原生 SDK、可插拔连接层（Flutter `BasicMessageChannel`、WebView 桥接、自定义传输）以及基于 TypeScript 契约的代码生成器。
+NativeRPC 是一个**协议优先、SDK 隔离的高性能跨端 RPC 框架**，提供独立的 iOS（纯 SwiftPM + Swift Macros）和 Android（Kotlin + KSP 自动注册）原生 SDK、可插拔连接层（Flutter FFI + `BasicMessageChannel`、React Native TurboModule + 可选 C++ JSI 二进制桥、WebView 桥接、自定义传输）以及基于 TypeScript 契约的代码生成器。
 
 ## 核心特性
 
-- **协议优先**：语言无关的简化 JSON-RPC 2.0 协议（调用、响应、错误、事件通知、`rpc.subscribe` / `rpc.unsubscribe`）
-- **原生 SDK 独立**：iOS（`NativeRPCKit`）与 Android（`com.nativerpc`）零 Flutter 依赖
+- **协议优先 + 高性能二进制快路径**：语言无关的简化 JSON-RPC 2.0 协议（全连接单次 JSON 解析），并内置零依赖的**位置二进制 Codec**（Positional Binary），完整经过 `NativeRPCStub`、拦截器与服务生命周期
+- **原生 SDK 独立**：iOS（`NativeRPCKit`）与 Android（`com.nativerpc`）零 Flutter/RN 运行时依赖
 - **编译期服务自动注册**：
   - **iOS**：`@RPCServiceRegister("serviceName")` Swift Macro（Member + Peer）+ `NativeRPCServiceCenter.shared.autoScan()` Mach-O 段扫描
   - **Android**：`@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP 处理器自动生成 `NativeRPCGeneratedServiceRegistry.registerAll()`
 - **可插拔连接层**：
-  - **Flutter**（`native_rpc_flutter`）：专用 `BasicMessageChannel<String?>`（`native_rpc`），支持握手（`reset`/`close`）、引用计数事件流、`waitForUser` 交互调用、Android 权限与 ActivityResult 适配、纯 SwiftPM iOS 集成
+  - **[Flutter](connections/flutter/native_rpc_flutter/README.md)**（`native_rpc_flutter`）：内置 `dart:ffi` + 位置二进制快路径（iOS SwiftPM 与 Android JNI/CMake 共用 6 个固定 C ABI 符号，支持同步/异步调用），无 FFI 符号时自动回退至 `BasicMessageChannel<String?>`（`native_rpc`），支持引用计数事件流、`waitForUser` 及 Android 权限与 ActivityResult 适配
+  - **[React Native](connections/react-native/README.md)**（`@nativerpc/react-native`）：New Architecture TurboModule，支持同步调用、异步调用、页面级事件订阅、RN/FFI 统一 Scope，以及可选的单通道 **C++ JSI 二进制桥**（`__nativeRPCBinary`，带方法级 64-bit FNV-1a 布局指纹校验与自动 JSON 回退）
   - **WebView**（`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`）：直连 `WKWebView` 与 Android `WebView`，支持 iframe `frameId` 路由
   - **自定义连接**：继承 `NativeRPCConnection` 即可接入 WebSocket 或自定义通道
-- **声明式 DSL 与严格并发**：iOS 全面支持 Swift 6 严格并发（默认 `@MainActor` + `BackgroundAsyncFunction`），Android 支持 Kotlin 协程与 `kotlinx.serialization`
-- **统一契约代码生成**（`nativerpc-codegen`）：从单一 TypeScript 契约生成 Dart、Swift、Kotlin 强类型代码与 JSON manifest
+- **声明式 DSL 与严格并发**：iOS 全面支持 Swift 6 严格并发（默认 `@MainActor` + `BackgroundAsyncFunction` + `CallerFunction`），Android 支持 Kotlin 协程与 `kotlinx.serialization`
+- **统一契约代码生成**（`nativerpc-codegen`）：从单一 TypeScript 契约生成 Dart、Swift、Kotlin、TypeScript 以及可选 C++17 Schema 描述符（`cpp`）与 JSON manifest（Dart/Swift/Kotlin 默认开启 `binaryCodec`）
 
 ## 安装与集成
 

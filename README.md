@@ -1,21 +1,21 @@
 # NativeRPC
 
-NativeRPC is a **protocol-first, SDK-isolated RPC framework** with standalone native SDKs for iOS (pure SwiftPM + Swift Macros) and Android (Kotlin + KSP auto-registration), pluggable connection layers (Flutter `BasicMessageChannel`, WebView bridge, React Native TurboModule, or custom transports), and a TypeScript contract code generator.
+NativeRPC is a **protocol-first, SDK-isolated RPC framework** with standalone native SDKs for iOS (pure SwiftPM + Swift Macros) and Android (Kotlin + KSP auto-registration), pluggable connection layers (Flutter FFI + `BasicMessageChannel`, React Native TurboModule + optional C++ JSI binary bridge, WebView bridge, or custom transports), and a TypeScript contract code generator.
 
 ## Key Features
 
-- **Protocol-First Design**: Language-agnostic simplified JSON-RPC 2.0 protocol (requests, responses, errors, notifications, and `rpc.subscribe` / `rpc.unsubscribe`)
-- **Standalone Native SDKs**: iOS (`NativeRPCKit`) and Android (`com.nativerpc`) have zero Flutter dependencies
+- **Protocol-First & High-Performance Binary Fast-Path**: Simplified JSON-RPC 2.0 wire protocol (single-pass JSON parsing across all connections) paired with a zero-dependency **Positional Binary Codec** routed through the same `NativeRPCStub`, interceptors, and service lifecycle
+- **Standalone Native SDKs**: iOS (`NativeRPCKit`) and Android (`com.nativerpc`) have zero Flutter/RN runtime dependencies
 - **Compile-Time Service Auto-Registration**:
   - **iOS**: `@RPCServiceRegister("serviceName")` Swift Macro (Member + Peer macro) + Mach-O section scanning via `NativeRPCServiceCenter.shared.autoScan()`
   - **Android**: `@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP processor generating `NativeRPCGeneratedServiceRegistry.registerAll()`
 - **Pluggable Connections**:
-  - **Flutter** (`native_rpc_flutter`): Dedicated `BasicMessageChannel<String?>` (`native_rpc`) with handshake (`reset`/`close`), ref-counted event streams, `waitForUser`, Android `NativeRPCHost` / permission / activity-result adapters, and pure SwiftPM iOS integration
-  - **[React Native](connections/react-native/README.md)**: Codegen TurboModule with synchronous caller-thread methods, asynchronous RPC and scoped native events
+  - **[Flutter](connections/flutter/native_rpc_flutter/README.md)** (`native_rpc_flutter`): `dart:ffi` + Positional Binary fast-path (sync & async via 6 fixed C ABI symbols on iOS SwiftPM and Android JNI/CMake) with automatic fallback to `BasicMessageChannel<String?>` (`native_rpc`), ref-counted event streams, `waitForUser`, and Android `NativeRPCHost`
+  - **[React Native](connections/react-native/README.md)** (`@nativerpc/react-native`): New Architecture TurboModule with caller-thread sync methods, async RPC, scoped events, unified RN/FFI scope, and an optional single-channel **C++ JSI binary bridge** (`__nativeRPCBinary`) with per-method FNV-1a layout hash verification
   - **WebView** (`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`): Direct JSON-RPC bridge for `WKWebView` and Android `WebView` with iframe `frameId` routing
   - **Custom**: Subclass `NativeRPCConnection` for WebSocket, IPC, or in-memory testing
-- **Declarative DSL & Strict Concurrency**: Expo Modules-style DSL with Swift 6 strict concurrency (`@MainActor` by default + `BackgroundAsyncFunction`) and Kotlin coroutines + `kotlinx.serialization`
-- **Unified Contract Codegen** (`nativerpc-codegen`): Generate strongly typed Dart, Swift, and Kotlin contracts plus JSON manifest from a single TypeScript schema
+- **Declarative DSL & Strict Concurrency**: Expo Modules-style DSL with Swift 6 strict concurrency (`@MainActor` by default + `BackgroundAsyncFunction` + `CallerFunction`) and Kotlin coroutines + `kotlinx.serialization`
+- **Unified Contract Codegen** (`nativerpc-codegen`): Generate strongly typed Dart, Swift, Kotlin, TypeScript, and optional C++17 schema descriptors (`cpp`) plus JSON manifest from a single TypeScript schema (`binaryCodec` enabled by default for Dart/Swift/Kotlin)
 
 ## Installation & Integration
 

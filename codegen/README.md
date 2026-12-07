@@ -1,6 +1,6 @@
 # nativerpc-codegen
 
-Contract-first TypeScript code generator for **NativeRPC**. Generates strongly typed Dart clients, Swift protocols/bindings, Kotlin interfaces/bindings (`kotlinx.serialization`), and a JSON manifest from a single TypeScript contract source.
+Contract-first TypeScript code generator for **NativeRPC**. Generates strongly typed Dart clients, Swift protocols/bindings, Kotlin interfaces/bindings (`kotlinx.serialization`), React Native TypeScript clients, optional C++17 JSI schema descriptors (`cpp`), and a JSON manifest from a single TypeScript contract source. Positional binary codecs (`binaryCodec`) are enabled by default for Dart, Swift, and Kotlin (opt out via `"binaryCodec": false`).
 
 ## Requirements
 
@@ -46,7 +46,10 @@ node bin/native-rpc-codegen.js scan --config examples/config.json
 
 ### Target Options
 
-Each target in `targets` (`dart`, `swift`, `kotlin`, `typescript`) may be a path string, an object `{ path, services?, kotlinPackage?, swiftAccess? }`, or an array of objects to split services across multiple modules.
+Each target in `targets` (`dart`, `swift`, `kotlin`, `typescript`, `cpp`) may be a path string, an object `{ path, services?, kotlinPackage?, swiftAccess?, binaryCodec?, platform? }`, or an array of objects to split services across multiple modules.
+
+- `binaryCodec`: Defaults to `true` for `dart`, `swift`, and `kotlin` (emits `NativeRPCBinaryCodable` / `BINARY_CODEC` / `NativeRPCFFIClient` fast-path + `*Sync()` Dart methods). Set `"binaryCodec": false` to emit JSON-only bindings.
+- `cpp`: Optional C++17 schema descriptor header with per-method 64-bit FNV-1a `layoutHash` for React Native's single-channel C++ JSI binary bridge (`platform`: `'ios'` | `'android'`).
 
 ## Contract Syntax
 

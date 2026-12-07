@@ -1,6 +1,6 @@
 # nativerpc-codegen
 
-面向 **NativeRPC** 的 TypeScript 契约代码生成器，从单一 TypeScript 契约同时生成强类型 Dart 客户端、Swift 协议与绑定、Kotlin 接口与绑定（`kotlinx.serialization`）及 JSON manifest。
+面向 **NativeRPC** 的 TypeScript 契约代码生成器，从单一 TypeScript 契约同时生成强类型 Dart 客户端、Swift 协议与绑定、Kotlin 接口与绑定（`kotlinx.serialization`）、React Native TypeScript 客户端、可选 C++17 JSI Schema 描述符（`cpp`）及 JSON manifest。Dart / Swift / Kotlin 默认开启位置二进制编解码（`binaryCodec: true`，可配置 `"binaryCodec": false` 关闭）。
 
 ## 运行环境
 
