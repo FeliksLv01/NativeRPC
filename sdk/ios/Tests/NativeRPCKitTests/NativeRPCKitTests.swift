@@ -3,6 +3,7 @@
 //
 // Unit tests for NativeRPCKit (Swift 6 + SwiftPM + @RPCServiceRegister macros)
 
+import MachO
 import XCTest
 @testable import NativeRPCKit
 
@@ -148,6 +149,16 @@ final class NativeRPCKitTests: XCTestCase {
     }
     
     // MARK: - Macro Auto-Registration
+
+    func testScannerSkipsOnlySharedCacheImages() {
+        let cached = UInt32(MH_DYLIB_IN_CACHE)
+        let otherFlags = UInt32(MH_DYLDLINK | MH_TWOLEVEL)
+
+        XCTAssertTrue(NativeRPCServiceScanner.shouldScanImage(flags: 0))
+        XCTAssertTrue(NativeRPCServiceScanner.shouldScanImage(flags: otherFlags))
+        XCTAssertFalse(NativeRPCServiceScanner.shouldScanImage(flags: cached))
+        XCTAssertFalse(NativeRPCServiceScanner.shouldScanImage(flags: cached | otherFlags))
+    }
 
     func testMacroAutoScanRegistersServices() {
         XCTAssertFalse(NativeRPCServiceCenter.shared.isRegistered(name: "macroCounter"))

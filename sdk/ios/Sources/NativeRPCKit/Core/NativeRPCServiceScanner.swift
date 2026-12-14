@@ -18,9 +18,8 @@ enum NativeRPCServiceScanner {
     
     /// Scans loaded Mach-O images for registered service types.
     ///
-    /// Scanning all loaded 64-bit images ensures services declared in the main
-    /// executable, `.debug.dylib`, dynamic frameworks, SwiftPM dynamic libraries,
-    /// and XCTest bundles are all discovered reliably.
+    /// Scans 64-bit images outside the dyld shared cache, including the main
+    /// executable, `.debug.dylib`, dynamic frameworks and XCTest bundles.
     ///
     /// - Returns: A deduplicated array of service metatypes
     static func scan() -> [Any.Type] {
@@ -29,9 +28,10 @@ enum NativeRPCServiceScanner {
         
         let imageCount = _dyld_image_count()
         for idx in 0..<imageCount {
-            guard let rawHeader = _dyld_get_image_header(idx) else { continue }
+            guard let rawHeader = _dyld_get_image_header(idx),
+                  rawHeader.pointee.magic == MH_MAGIC_64,
+                  shouldScanImage(flags: rawHeader.pointee.flags) else { continue }
             let header = UnsafeRawPointer(rawHeader).assumingMemoryBound(to: mach_header_64.self)
-            guard header.pointee.magic == MH_MAGIC_64 else { continue }
 
             for serviceType in readSection(header: header) {
                 let id = ObjectIdentifier(serviceType)
@@ -44,6 +44,11 @@ enum NativeRPCServiceScanner {
         return results
     }
     
+    static func shouldScanImage(flags: UInt32) -> Bool {
+        // System images in the dyld shared cache cannot contain app service registrations.
+        (flags & UInt32(MH_DYLIB_IN_CACHE)) == 0
+    }
+
     // MARK: - Private
     
     private static func readSection(header: UnsafePointer<mach_header_64>) -> [Any.Type] {
