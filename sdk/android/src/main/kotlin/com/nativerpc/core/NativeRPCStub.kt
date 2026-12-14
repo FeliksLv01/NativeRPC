@@ -124,19 +124,19 @@ class NativeRPCStub(
                 try {
                     when (val message = parse()) {
                         is NativeRPCIncomingMessage.Call -> scope.launch { handleCallRequest(message.request) }
-                        is NativeRPCIncomingMessage.Subscribe -> updateSubscription(message.request.id) {
+                        is NativeRPCIncomingMessage.Subscribe -> updateSubscription(message.request.id, "rpc.subscribe") {
                             handleSubscribe(message.request)
                         }
-                        is NativeRPCIncomingMessage.Unsubscribe -> updateSubscription(message.request.id) {
+                        is NativeRPCIncomingMessage.Unsubscribe -> updateSubscription(message.request.id, "rpc.unsubscribe") {
                             handleUnsubscribe(message.request)
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NativeRPCError) {
-                    sendError("unknown", e)
+                    sendControlReply("unknown", "unknown", e)
                 } catch (e: Exception) {
-                    sendError("unknown", NativeRPCError.parseError(e.message))
+                    sendControlReply("unknown", "unknown", NativeRPCError.parseError(e.message))
                 }
             }
         }
@@ -302,21 +302,50 @@ class NativeRPCStub(
         }
     }
 
-    private suspend fun updateSubscription(id: String, update: () -> Unit) {
-        try {
-            withContext(Dispatchers.Main.immediate) { update() }
-        } catch (e: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            sendError(id, NativeRPCError.connectionError("Subscription cancelled"))
-            return
-        } catch (e: NativeRPCError) {
-            sendError(id, e)
-            return
-        } catch (e: Exception) {
-            sendError(id, NativeRPCError.internalError(e.message))
-            return
+    // A transport can cancel a single write. Keep the receiver alive and wait for
+    // completion before taking the next frame, without dispatching to another thread.
+    private suspend fun sendControlReply(id: String, method: String, error: NativeRPCError?) {
+        coroutineScope {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                val startedAtNs = System.nanoTime()
+                try {
+                    if (error == null) {
+                        sendResponse(NativeRPCResponse.success(id, JsonPrimitive(true)))
+                    } else {
+                        sendError(id, error)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    try {
+                        traceFailure(
+                            NativeRPCRequest(id, method, null),
+                            NativeRPCError.connectionError("Reply delivery failed (${e.javaClass.simpleName})"),
+                            serviceEntered = false,
+                            startedAtNs = startedAtNs,
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A broken trace sink must not stop the receiver or cause a second reply.
+                    }
+                }
+            }
         }
-        sendResponse(NativeRPCResponse.success(id, JsonPrimitive(true)))
+    }
+
+    private suspend fun updateSubscription(id: String, method: String, update: () -> Unit) {
+        val error = try {
+            val operation = coroutineScope { launch(Dispatchers.Main.immediate) { update() } }
+            if (operation.isCancelled) NativeRPCError.connectionError("Subscription cancelled") else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: NativeRPCError) {
+            e
+        } catch (e: Exception) {
+            NativeRPCError.internalError(e.message)
+        }
+        sendControlReply(id, method, error)
     }
 
     private fun handleSubscribe(request: NativeRPCSubscribeRequest) {
@@ -340,8 +369,9 @@ class NativeRPCStub(
     private fun handleUnsubscribe(request: NativeRPCUnsubscribeRequest) {
         val count = subscriptions[request.event] ?: return
         if (count == 1) {
-            subscriptions.remove(request.event)
+            // Keep the last subscription retryable if the listener fails or is cancelled.
             services[request.service]?.onStopObserving(request.eventName)
+            subscriptions.remove(request.event)
         } else {
             subscriptions[request.event] = count - 1
         }
@@ -350,7 +380,7 @@ class NativeRPCStub(
     fun sendEvent(notification: NativeRPCNotification) {
         val eventFullName = notification.method
 
-        val count = subscriptions.getOrDefault(eventFullName, 0)
+        val count = subscriptions[eventFullName] ?: 0
         if (count <= 0) return
 
         val data = try {

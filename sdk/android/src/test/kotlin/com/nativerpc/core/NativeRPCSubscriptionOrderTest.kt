@@ -1,10 +1,13 @@
 package com.nativerpc.core
 
+import com.nativerpc.connection.CallbackConnection
 import com.nativerpc.dsl.serviceDefinition
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -83,6 +86,97 @@ class NativeRPCSubscriptionOrderTest {
     }
 
     @Test
+    fun `failed error delivery does not strand subsequent frames`() = runBlocking {
+        verifyDeliveryFailure("{", IOException("write failed"))
+    }
+
+    @Test
+    fun `cancelled error delivery does not cancel the connection`() = runBlocking {
+        verifyDeliveryFailure("{", CancellationException("write cancelled"))
+    }
+
+    @Test
+    fun `failed acknowledgement does not generate a second reply`() = runBlocking {
+        verifyDeliveryFailure(
+            """{"id":"0","method":"rpc.subscribe","params":{"event":"ordered.ping"}}""",
+            IOException("write failed"),
+        )
+    }
+
+    private suspend fun verifyDeliveryFailure(firstFrame: String, failure: Exception) {
+        var attempts = 0
+        val connection = CallbackConnection(NativeRPCConnectionType.WEB_VIEW) { data ->
+            if (++attempts == 1) throw failure
+            replies.trySend(Json.parseToJsonElement(data).jsonObject)
+        }
+        try {
+            connection.receive(firstFrame)
+            connection.receive("""{"id":"1","method":"rpc.unsubscribe","params":{"event":"ordered.ping"}}""")
+            expectSuccess(1)
+            assertEquals(2, attempts)
+            assertTrue(connection.isActive)
+            assertTrue(connection.stub.getActiveSubscriptions().isEmpty())
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun `failed reply traces only metadata and a broken trace sink does not block the next frame`() = runBlocking {
+        val failures = mutableListOf<NativeRPCTraceEvent.CallFailed>()
+        stub.delegate = object : NativeRPCStubDelegate {
+            override fun sendMessage(data: String, postResponseAction: NativeRPCPostResponseAction?) {
+                if (failures.isEmpty()) throw IOException("private body token=hidden")
+                replies.trySend(Json.parseToJsonElement(data).jsonObject)
+            }
+
+            override fun trace(event: NativeRPCTraceEvent) {
+                failures.add(event as NativeRPCTraceEvent.CallFailed)
+                error("Trace sink failed")
+            }
+        }
+        change(0, "subscribe")
+        change(1, "unsubscribe")
+        expectSuccess(1)
+        val failure = failures.single()
+        assertEquals("0", failure.requestId)
+        assertEquals("rpc.subscribe", failure.method)
+        assertEquals(NativeRPCErrorCode.CONNECTION_ERROR, failure.errorCode)
+        assertEquals("Reply delivery failed (IOException)", failure.errorMessage)
+        assertEquals(null, failure.params)
+        assertEquals(null, failure.errorData)
+    }
+
+    @Test
+    fun `failed stop retains the last subscription for retry`() = runBlocking {
+        verifyStopRetry(IOException("stop failed"))
+    }
+
+    @Test
+    fun `cancelled stop retains the last subscription for retry`() = runBlocking {
+        verifyStopRetry(CancellationException("stop cancelled"))
+    }
+
+    private var stopFailure: Exception? = null
+
+    private suspend fun verifyStopRetry(failure: Exception) {
+        stopFailure = failure
+        change(0, "subscribe")
+        expectSuccess(0)
+        change(1, "unsubscribe")
+        val failed = nextReply()
+        assertEquals("1", failed["id"]?.jsonPrimitive?.content)
+        assertTrue(failed.containsKey("error"))
+        assertEquals(listOf("ordered.ping"), stub.getActiveSubscriptions())
+        change(2, "unsubscribe")
+        expectSuccess(2)
+        change(3, "unsubscribe")
+        expectSuccess(3)
+        assertEquals(listOf("start", "stop", "stop"), hooks)
+        assertTrue(stub.getActiveSubscriptions().isEmpty())
+    }
+
+    @Test
     fun `suspended RPC does not block subscription or unsubscribe`() = runBlocking {
         stub.handleIncomingMessage("""{"id":"slow","method":"ordered.wait"}""")
         withTimeout(5000) { started.await() }
@@ -147,7 +241,13 @@ class NativeRPCSubscriptionOrderTest {
         override fun definition() = serviceDefinition {
             Events("ping", "retry")
             OnStartObserving("ping") { hooks.add("start") }
-            OnStopObserving("ping") { hooks.add("stop") }
+            OnStopObserving("ping") {
+                hooks.add("stop")
+                stopFailure?.let {
+                    stopFailure = null
+                    throw it
+                }
+            }
             OnStartObserving("retry") {
                 hooks.add("attempt")
                 if (hooks.size == 1) error("first start failed")
