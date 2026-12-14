@@ -97,6 +97,11 @@ function generateFrameId(): string {
  * Configuration options for WebViewBridgeConnection
  */
 export interface WebViewBridgeConnectionOptions {
+  /** Exact top-level origin for a cross-origin child. The parent must opt in too. */
+  topOrigin?: string;
+  /** Trusted cross-origin children allowed to receive their own replies. */
+  allowedFrameOrigins?: readonly string[];
+
   /** 
    * Handler name for iOS WKWebView (default: 'nativeRPC')
    * This should match the name used in WKUserContentController.add(handler, name:)
@@ -118,6 +123,70 @@ export interface WebViewBridgeConnectionOptions {
    * Enable debug logging
    */
   debug?: boolean;
+}
+
+type Frames = Map<string, (message: string) => void>;
+
+// Native delivers callbacks into the top window even when the request came from a child.
+function registry(host: Window): Frames {
+  const callbacks = host.__nativeRPCCallbacks ??= {};
+  const frames = callbacks.frames ??= new Map();
+  callbacks.onMessage ??= (message) => {
+    let frameId: unknown;
+    try {
+      frameId = JSON.parse(message)?.frameId;
+    } catch {
+      // Preserve the legacy unframed message path.
+    }
+    if (typeof frameId === 'string' && frameId) {
+      frames.get(frameId)?.(message);
+    } else {
+      frames.forEach((receive) => receive(message));
+    }
+  };
+  return frames;
+}
+
+const registerFrame = 'nativerpc:register-frame';
+
+function isExactOrigin(value: string): boolean {
+  try {
+    return value !== 'null' && new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
+
+function acceptChildFrames(host: Window, frames: Frames, origins: readonly string[]): () => void {
+  const children = new Set<() => void>();
+  const register = (event: MessageEvent) => {
+    if (event.data?.type !== registerFrame || event.origin === 'null' || !origins.includes(event.origin)) return;
+    const source = event.source;
+    if (!source || source === host || (source as Window).top !== host) return;
+    const { frameId } = event.data;
+    const port = event.ports[0];
+    if (!port || typeof frameId !== 'string' || !frameId || frames.has(frameId)) return;
+    const forward = (message: string) => {
+      // Do not broadcast unaddressed events or other frames' data across origins.
+      try {
+        if (JSON.parse(message)?.frameId === frameId) port.postMessage(message);
+      } catch { /* Malformed frames have no trustworthy destination. */ }
+    };
+    const remove = () => {
+      if (frames.get(frameId) === forward) frames.delete(frameId);
+      port.close();
+      children.delete(remove);
+    };
+    frames.set(frameId, forward);
+    children.add(remove);
+    port.onmessage = remove;
+    port.postMessage(null);
+  };
+  host.addEventListener('message', register);
+  return () => {
+    host.removeEventListener('message', register);
+    children.forEach((remove) => remove());
+  };
 }
 
 /**
@@ -194,6 +263,8 @@ export class WebViewBridgeConnection implements NativeRPCConnection {
   
   private messageHandlers = new Set<(message: string) => void>();
   private active = true;
+  private unregister?: () => void;
+  private registration?: Promise<boolean>;
 
   constructor(options: WebViewBridgeConnectionOptions = {}) {
     this.id = options.id ?? `webview-${Date.now()}`;
@@ -205,64 +276,71 @@ export class WebViewBridgeConnection implements NativeRPCConnection {
     this.platform = detectPlatform();
     this.log('Detected platform:', this.platform);
     
-    this.setupGlobalCallback();
+    this.setupGlobalCallback(options);
   }
 
-  /**
-   * Setup global callback for native to send messages to web.
-   * 
-   * For iframe support, we register this frame's callback in a global registry.
-   * Native will call onMessage with a frameId, and we route to the correct frame.
-   */
-  private setupGlobalCallback(): void {
+  private setupGlobalCallback(options: WebViewBridgeConnectionOptions): void {
     if (typeof window === 'undefined') return;
+    const local = window;
+    const top = local.top ?? local;
+    const receive = (message: string) => this.handleIncomingMessage(message);
+    const frames = registry(local);
+    frames.set(this.frameId, receive);
+    const cleanup = new Set<() => void>();
+    const detach = () => {
+      if (frames.get(this.frameId) === receive) frames.delete(this.frameId);
+      cleanup.forEach((release) => release());
+      local.removeEventListener?.('pagehide', onHide);
+    };
+    const onHide = (event: PageTransitionEvent) => { if (!event.persisted) this.close(); };
+    local.addEventListener?.('pagehide', onHide);
+    this.unregister = detach;
 
-    window.__nativeRPCCallbacks = window.__nativeRPCCallbacks ?? {};
-    
-    // Initialize frames registry if not exists
-    if (!window.__nativeRPCCallbacks.frames) {
-      window.__nativeRPCCallbacks.frames = new Map();
+    if (top === local) {
+      if (options.allowedFrameOrigins?.length) {
+        cleanup.add(acceptChildFrames(top, frames, options.allowedFrameOrigins));
+      }
+      return;
     }
-    
-    // Register this frame's callback
-    window.__nativeRPCCallbacks.frames.set(this.frameId, (message: string) => {
-      this.handleIncomingMessage(message);
-    });
-    
-    this.log('Registered frame callback with frameId:', this.frameId);
-    
-    // Set up the global onMessage handler (only once per window)
-    // This handler routes messages to the correct frame based on frameId
-    if (!window.__nativeRPCCallbacks.onMessage) {
-      window.__nativeRPCCallbacks.onMessage = (message: string) => {
+
+    try {
+      const parentFrames = registry(top);
+      parentFrames.set(this.frameId, receive);
+      cleanup.add(() => {
+        if (parentFrames.get(this.frameId) === receive) parentFrames.delete(this.frameId);
+      });
+    } catch {
+      // Cross-origin frames cannot share JS objects. Bind a private port to an explicit origin.
+      const origin = options.topOrigin;
+      if (!origin || !isExactOrigin(origin)) {
+        this.registration = Promise.resolve(false);
+        return;
+      }
+      const { port1, port2 } = new MessageChannel();
+      this.registration = new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => this.close(), 5000);
+        port1.onmessage = ({ data }) => {
+          if (data === null) {
+            clearTimeout(timer);
+            resolve(true);
+          } else if (typeof data === 'string') receive(data);
+        };
+        cleanup.add(() => {
+          clearTimeout(timer);
+          resolve(false);
+          port1.postMessage(null);
+          port1.close();
+        });
         try {
-          const parsed = JSON.parse(message);
-          const targetFrameId = parsed.frameId;
-          
-          if (targetFrameId && window.__nativeRPCCallbacks?.frames) {
-            // Route to specific frame
-            const frameCallback = window.__nativeRPCCallbacks.frames.get(targetFrameId);
-            if (frameCallback) {
-              frameCallback(message);
-            } else {
-              console.warn(`[NativeRPC] No handler for frameId: ${targetFrameId}`);
-            }
-          } else {
-            // No frameId - broadcast to all frames (for backwards compatibility)
-            window.__nativeRPCCallbacks?.frames?.forEach((callback) => {
-              callback(message);
-            });
-          }
-        } catch (e) {
-          // Parse error - broadcast to all frames
-          window.__nativeRPCCallbacks?.frames?.forEach((callback) => {
-            callback(message);
-          });
+          top.postMessage({ type: registerFrame, frameId: this.frameId }, origin, [port2]);
+        } catch {
+          port2.close();
+          this.close();
         }
-      };
+      });
     }
   }
-  
+
   /**
    * Handle incoming message for this frame
    */
@@ -294,6 +372,9 @@ export class WebViewBridgeConnection implements NativeRPCConnection {
       throw new Error('Connection is closed');
     }
 
+    if (this.registration && (!(await this.registration) || !this.active)) {
+      throw new Error('NativeRPC frame registration failed');
+    }
     // Inject frameId into the message
     const messageWithFrameId = this.injectFrameId(message);
     
@@ -385,11 +466,8 @@ export class WebViewBridgeConnection implements NativeRPCConnection {
     
     this.messageHandlers.clear();
     
-    // Unregister from frames registry
-    if (typeof window !== 'undefined' && window.__nativeRPCCallbacks?.frames) {
-      window.__nativeRPCCallbacks.frames.delete(this.frameId);
-      this.log('Unregistered frame callback for frameId:', this.frameId);
-    }
+    this.unregister?.();
+    this.unregister = undefined;
   }
 
   private log(...args: unknown[]): void {

@@ -125,3 +125,81 @@ test('WebViewBridgeConnection is exported and routes by frameId', () => {
     uninstallMockWindow();
   }
 });
+
+test('top window routes to same-origin child even when the child initializes first', async () => {
+  const { mockWindow: top } = installMockIOSWindow();
+  const { mockWindow: child, sent } = installMockIOSWindow();
+  child.top = top;
+  const frame = new WebViewBridgeConnection();
+  const messages: string[] = [];
+  frame.onMessage((message) => messages.push(message));
+  await frame.send('{"id":"1","method":"test.echo"}');
+  (globalThis as Record<string, unknown>).window = top;
+  const main = new WebViewBridgeConnection();
+  try {
+    const wrongFrame: string[] = [];
+    main.onMessage((message) => wrongFrame.push(message));
+    const callbacks = top.__nativeRPCCallbacks as { onMessage: (message: string) => void };
+    const reply = JSON.stringify({ id: '1', frameId: JSON.parse(sent[0]).frameId, result: 1 });
+    callbacks.onMessage(reply);
+    assert.deepEqual(messages, [reply]);
+    assert.deepEqual(wrongFrame, []);
+    frame.close();
+    callbacks.onMessage(reply);
+    assert.equal(messages.length, 1);
+  } finally {
+    main.close();
+    frame.close();
+    uninstallMockWindow();
+  }
+});
+
+test('cross-origin frame must register a private port with an allowed top window', async () => {
+  const { mockWindow: top } = installMockIOSWindow();
+  let register!: (event: any) => void;
+  top.addEventListener = (name: string, handler: typeof register) => { if (name === 'message') register = handler; };
+  const main = new WebViewBridgeConnection({ allowedFrameOrigins: ['https://child.example'] });
+  const { mockWindow: child, sent } = installMockIOSWindow();
+  const callbacks = top.__nativeRPCCallbacks as { onMessage: (message: string) => void; frames: Map<string, unknown> };
+  child.postMessage = () => {};
+  child.top = new Proxy(top, {
+    get(_, key) {
+      if (key === 'postMessage') return (data: unknown, origin: string, ports: MessagePort[]) => {
+        assert.equal(origin, 'https://top.example');
+        const source = { top, postMessage() {} };
+        register({ data, origin: 'https://unknown.example', ports, source });
+        assert.equal(callbacks.frames.size, 1);
+        register({ data, origin: 'https://child.example', ports, source });
+      };
+      throw new Error('cross origin');
+    },
+  });
+  const frame = new WebViewBridgeConnection({ topOrigin: 'https://top.example' });
+  try {
+    const reply = new Promise<string>((resolve) => frame.onMessage(resolve));
+    await frame.send('{"id":"1","method":"test.echo"}');
+    const response = JSON.stringify({ id: '1', frameId: JSON.parse(sent[0]).frameId, result: 7 });
+    callbacks.onMessage('{"method":"other.event"}');
+    callbacks.onMessage(response);
+    assert.equal(await reply, response);
+  } finally {
+    frame.close();
+    main.close();
+    uninstallMockWindow();
+  }
+});
+
+test('a cross-origin child cannot send before precise routing is configured', async () => {
+  const { mockWindow, sent } = installMockIOSWindow();
+  mockWindow.top = new Proxy({}, { get() { throw new Error('cross origin'); } });
+  try {
+    for (const topOrigin of [undefined, '*', 'null', 'https://top.example/path']) {
+      const frame = new WebViewBridgeConnection({ topOrigin });
+      await assert.rejects(frame.send('{"id":"1","method":"test.echo"}'), /registration failed/);
+      frame.close();
+    }
+    assert.equal(sent.length, 0);
+  } finally {
+    uninstallMockWindow();
+  }
+});

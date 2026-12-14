@@ -49,6 +49,8 @@ export interface NativeRPCOptions {
   iosHandlerName?: string;
   /** JavaScript interface name for Android WebView (default: 'NativeRPC') */
   androidInterfaceName?: string;
+  topOrigin?: string;
+  allowedFrameOrigins?: readonly string[];
 }
 
 /**
@@ -67,6 +69,8 @@ interface NativeRPCState {
   debug: boolean;
   iosHandlerName?: string;
   androidInterfaceName?: string;
+  topOrigin?: string;
+  allowedFrameOrigins?: readonly string[];
   disposed: boolean;
   pendingRequests: Map<
     string,
@@ -106,6 +110,8 @@ function ensureConnection(): WebViewBridgeConnection {
       debug: state.debug,
       iosHandlerName: state.iosHandlerName,
       androidInterfaceName: state.androidInterfaceName,
+      topOrigin: state.topOrigin,
+      allowedFrameOrigins: state.allowedFrameOrigins,
     });
     setupMessageHandler();
   }
@@ -225,6 +231,8 @@ export const NativeRPC = {
     state.debug = options?.debug ?? false;
     state.iosHandlerName = options?.iosHandlerName;
     state.androidInterfaceName = options?.androidInterfaceName;
+    state.topOrigin = options?.topOrigin;
+    state.allowedFrameOrigins = options?.allowedFrameOrigins;
     state.disposed = false;
 
     ensureConnection();
