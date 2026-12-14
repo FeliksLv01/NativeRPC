@@ -5,7 +5,7 @@
 // NativeRPCStub and NativeRPCInterceptor without bypassing service lifecycle.
 
 import XCTest
-@testable import NativeRPCKit
+@_spi(Flutter) @testable import NativeRPCKit
 
 // MARK: - Test-Only DTOs (conforming to BOTH Codable and NativeRPCBinaryCodable)
 
@@ -86,10 +86,12 @@ private final class TestBinaryCounterService: NativeRPCService, @unchecked Senda
 
     @ServiceDefinitionBuilder
     override func definition() -> ServiceDefinitionContainer {
+        Events("updated")
         CallerFunction("add") { [unowned self] (params: TestAddParams) -> Double in
             self.lock.lock()
             defer { self.lock.unlock() }
             self.count += params.value
+            self.emit("updated", data: ["value": self.count])
             return self.count
         }
 
@@ -214,6 +216,52 @@ final class NativeRPCBinaryFFITests: XCTestCase {
             "testBinaryCounter.add",
             "testBinaryCounter.getStats"
         ])
+    }
+
+    @MainActor
+    func testFlutterBindingSharesStateEventsAndClose() async throws {
+        let runtime = NativeRPCFFIRuntime.shared
+        let scope = try runtime.open()
+        defer { runtime.close(scope) }
+        let subscribed = expectation(description: "channel subscribed")
+        let event = expectation(description: "FFI emission received over channel")
+        let connection = try runtime.bindFlutter(scope: scope) { frame in
+            if frame.contains(#""result":true"#) { subscribed.fulfill() }
+            if frame.contains("testBinaryCounter.updated") { event.fulfill() }
+        }
+        XCTAssertThrowsError(try runtime.bindFlutter(scope: scope) { _ in })
+        let writer = NativeRPCBinaryWriter()
+        TestAddParams(value: 3).encodeBinary(to: writer)
+        _ = try await runtime.callBinaryAsync(scope: scope, service: "testBinaryCounter", method: "addAsync", payload: writer.toData())
+        connection.handleReceivedString(#"{"id":"s","method":"rpc.subscribe","params":{"event":"testBinaryCounter.updated"}}"#)
+        await fulfillment(of: [subscribed], timeout: 3)
+        let result = try writer.bytes.withUnsafeBytes {
+            try runtime.callBinarySync(scope: scope, service: "testBinaryCounter", method: "add", payload: $0)
+        }
+        XCTAssertEqual(try NativeRPCBinaryReader.withData(result) { try $0.readDouble() }, 6)
+        await fulfillment(of: [event], timeout: 3)
+        runtime.close(scope)
+        XCTAssertFalse(connection.isActive)
+        XCTAssertTrue(connection.getActiveSubscriptions().isEmpty)
+        XCTAssertThrowsError(try runtime.bindFlutter(scope: scope) { _ in })
+    }
+
+    @MainActor
+    func testFirstSyncCallToAnotherServiceWarmsOnlyThatService() async throws {
+        NativeRPCServiceCenter.shared.register(OtherCounter.self)
+        defer { NativeRPCServiceCenter.shared.unregister(OtherCounter.self) }
+        let runtime = NativeRPCFFIRuntime.shared
+        let scope = try runtime.open()
+        defer { runtime.close(scope) }
+        let writer = NativeRPCBinaryWriter()
+        TestAddParams(value: 2).encodeBinary(to: writer)
+        _ = try await runtime.callBinaryAsync(scope: scope, service: "testBinaryCounter", method: "addAsync", payload: writer.toData())
+        let bytes = try await Task.detached {
+            try Data().withUnsafeBytes {
+                try runtime.callBinarySync(scope: scope, service: "otherCounter", method: "version", payload: $0)
+            }
+        }.value
+        XCTAssertEqual(try NativeRPCBinaryReader.withData(bytes) { try $0.readString() }, "ok")
     }
 
     @MainActor
@@ -369,5 +417,11 @@ final class NativeRPCBinaryFFITests: XCTestCase {
 private extension UnsafeRawBufferPointer {
     func withDummy<T>(_ body: (UnsafeRawBufferPointer) throws -> T) rethrows -> T {
         try body(self)
+    }
+}
+
+private final class OtherCounter: NativeRPCService {
+    @ServiceDefinitionBuilder override func definition() -> ServiceDefinitionContainer {
+        CallerFunction("version") { "ok" }
     }
 }

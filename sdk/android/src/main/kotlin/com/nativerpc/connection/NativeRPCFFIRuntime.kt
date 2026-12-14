@@ -3,6 +3,7 @@ package com.nativerpc.connection
 import com.nativerpc.core.NativeRPCConnectionType
 import com.nativerpc.core.NativeRPCError
 import com.nativerpc.core.NativeRPCStub
+import com.nativerpc.core.NativeRPCStubDelegate
 import kotlinx.coroutines.*
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -41,6 +42,19 @@ object NativeRPCFFIRuntime {
         }
     }
 
+    /** Claim an FFI-owned Flutter connection exactly once for the matching engine. */
+    fun bindFlutter(scope: String, delegate: NativeRPCStubDelegate): NativeRPCConnection {
+        val entry = connections[scope] ?: throw NativeRPCError.connectionError("Unknown Flutter scope")
+        val connection = entry.connection
+        synchronized(connection) {
+            if (entry.syncMethods != null || !connection.isActive || connection.stub.delegate !== connection) {
+                throw NativeRPCError.connectionError("Unavailable Flutter scope")
+            }
+            connection.stub.delegate = delegate
+        }
+        return connection
+    }
+
     internal fun stub(scope: String): NativeRPCStub = connections[scope]?.connection?.takeIf { it.isActive }?.stub
         ?: throw NativeRPCError.connectionError("Connection closed")
 
@@ -52,6 +66,11 @@ object NativeRPCFFIRuntime {
 
     @JvmStatic fun callSyncForJNI(scope: String, service: String, method: String, payload: ByteArray, status: IntArray): ByteArray =
         try {
+            val entry = connections[scope] ?: throw NativeRPCError.connectionError("Connection closed")
+            if (entry.syncMethods == null && !entry.connection.stub.hasService(service)) {
+                // A session may already be open for an unrelated async service.
+                onMain { stub(scope).getService(service) }
+            }
             status[0] = 0
             callBinarySync(scope, service, method, payload)
         } catch (e: NativeRPCError) {

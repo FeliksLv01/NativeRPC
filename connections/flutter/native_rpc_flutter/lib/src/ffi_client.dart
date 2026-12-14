@@ -1,10 +1,4 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:ffi';
-import 'dart:io' show Platform;
-import 'dart:typed_data';
-
-import 'client.dart';
+part of 'client.dart';
 
 typedef _OpenNative = Pointer<Uint8> Function(Pointer<Uint8> syncServicesCsv);
 typedef _OpenDart = Pointer<Uint8> Function(Pointer<Uint8> syncServicesCsv);
@@ -148,14 +142,27 @@ final class NativeRPCFFIClient {
     }
   }
 
-  /// Executes a synchronous binary RPC call directly on the calling thread.
-  /// The target [service] must be pre-warmed via [open(syncServices: ...)].
+  String _scopeId() {
+    open();
+    var length = 0;
+    while (_scope[length] != 0) {
+      length++;
+    }
+    return utf8.decode(_scope.asTypedList(length));
+  }
+
+  /// Warm services run directly on the caller. First use of another service may hop to native main.
   Uint8List callBinarySync(String service, String method, [Uint8List? payload]) {
     if (_disposed) {
       throw const NativeRPCError(-32004, 'NativeRPCFFIClient is disposed');
     }
     if (_scope == nullptr) {
       open(syncServices: [service]);
+    }
+    if (identical(_shared, this) && NativeRPCClient._shared?._ready == null) {
+      // A sync-only session also needs an engine owner for detach and hot restart.
+      // Sync dispatch cannot await the handshake. An async caller retries if it fails.
+      NativeRPCClient.shared._initialize().ignore();
     }
 
     final svcPtr = _allocCString(service);
@@ -192,7 +199,11 @@ final class NativeRPCFFIClient {
 
   /// Executes an asynchronous binary RPC call through `NativeRPCStub`.
   /// Supports `AsyncFunction`, `BackgroundAsyncFunction`, and lazy service creation.
-  Future<Uint8List> callBinaryAsync(String service, String method, [Uint8List? payload]) {
+  Future<Uint8List> callBinaryAsync(String service, String method, [Uint8List? payload]) async {
+    if (identical(_shared, this)) {
+      // Attach host context and the event sink before any asynchronous service can emit.
+      await NativeRPCClient.shared._initialize();
+    }
     if (_disposed) {
       return Future<Uint8List>.error(const NativeRPCError(-32004, 'NativeRPCFFIClient is disposed'));
     }
@@ -255,6 +266,15 @@ final class NativeRPCFFIClient {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    if (identical(_shared, this)) {
+      _shared = null;
+      _sharedChecked = false;
+      final channel = NativeRPCClient._shared;
+      if (channel != null && !channel._closed) {
+        NativeRPCClient._shared = null;
+        unawaited(channel._closeLocal());
+      }
+    }
     if (_scope != nullptr) {
       _close(_scope);
       _freeCStr(_scope);

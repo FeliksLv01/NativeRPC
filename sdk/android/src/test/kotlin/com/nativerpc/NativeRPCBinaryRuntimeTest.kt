@@ -73,6 +73,60 @@ class NativeRPCBinaryRuntimeTest {
         assertEquals(created, destroyed)
     }
 
+    @Test fun flutterChannelAndColdSyncServiceUseTheSameScope() = runBlocking<Unit> {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        var destroyed = 0
+        for (name in listOf("first", "second")) {
+            NativeRPCServiceCenter.register(name) {
+                object : NativeRPCService() {
+                    private var count = 0
+                    override fun definition() = serviceDefinition {
+                        Events("changed")
+                        OnDestroy { destroyed++ }
+                        AsyncFunction<Int>("read", binaryParamsCodec = UNIT, binaryResultCodec = INT) { count }
+                        CallerFunction<Int>("increment", Int.serializer(), UNIT, INT) {
+                            emit("changed", ++count)
+                            count
+                        }
+                    }
+                }
+            }
+        }
+        val runtime = NativeRPCFFIRuntime
+        val scope = runtime.open(null)
+        val frames = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val delegate = object : NativeRPCStubDelegate {
+            override fun sendMessage(data: String, postResponseAction: NativeRPCPostResponseAction?) {
+                frames.trySend(data)
+            }
+        }
+        try {
+            val connection = runtime.bindFlutter(scope, delegate)
+            assertThrows(NativeRPCError::class.java) { runtime.bindFlutter(scope, delegate) }
+            val empty = byteArrayOf()
+            val status = IntArray(1)
+            runtime.stub(scope).handleBinaryCallAsync("first", "read", empty)
+            assertArrayEquals(byteArrayOf(1, 0, 0, 0), runtime.callSyncForJNI(scope, "second", "increment", empty, status))
+            assertEquals(0, status[0])
+            connection.handleReceivedData("""{"id":"s","method":"rpc.subscribe","params":{"event":"second.changed"}}""")
+            assertTrue(withTimeout(3000) { frames.receive() }.contains("true"))
+            assertArrayEquals(byteArrayOf(2, 0, 0, 0), runtime.callSyncForJNI(scope, "second", "increment", empty, status))
+            assertTrue(withTimeout(3000) { frames.receive() }.contains("second.changed"))
+            connection.handleReceivedData("""{"id":"r","method":"second.read"}""")
+            val reply = Json.parseToJsonElement(withTimeout(3000) { frames.receive() }).jsonObject
+            assertEquals(2, reply["result"]!!.jsonPrimitive.int)
+            runtime.close(scope)
+            assertFalse(connection.isActive)
+            assertEquals(2, destroyed)
+            assertThrows(NativeRPCError::class.java) { runtime.bindFlutter(scope, delegate) }
+        } finally {
+            runtime.close(scope)
+            NativeRPCServiceCenter.unregister("first")
+            NativeRPCServiceCenter.unregister("second")
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun jsRuntimeAndFFIRuntimeShareUnifiedScope() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val name = "sharedScopeTest"

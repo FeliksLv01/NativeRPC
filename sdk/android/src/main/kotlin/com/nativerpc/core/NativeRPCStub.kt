@@ -23,6 +23,7 @@ interface NativeRPCStubDelegate {
 class NativeRPCStub(
     val context: NativeRPCContext
 ) {
+    @Volatile
     var delegate: NativeRPCStubDelegate? = null
 
     private val services = ConcurrentHashMap<String, NativeRPCService>()
@@ -426,6 +427,8 @@ class NativeRPCStub(
 
         println("[NativeRPC] Stub shutdown complete")
     }
+
+    internal fun hasService(name: String): Boolean = services.containsKey(name)
 
     fun getActiveServiceNames(): List<String> {
         return services.keys.toList().sorted()

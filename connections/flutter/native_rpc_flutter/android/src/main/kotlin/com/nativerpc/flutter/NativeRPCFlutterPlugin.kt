@@ -4,7 +4,9 @@ import android.app.Activity
 import android.os.Handler
 import android.os.Looper
 import com.nativerpc.connection.NativeRPCFFIRuntime
-import com.nativerpc.connection.NativeRPCConnection
+import com.nativerpc.connection.CallbackConnection
+import com.nativerpc.core.NativeRPCStubDelegate
+import com.nativerpc.core.NativeRPCError
 import com.nativerpc.core.NativeRPCConnectionType
 import com.nativerpc.core.NativeRPCContextKeys
 import com.nativerpc.core.NativeRPCHost
@@ -44,9 +46,18 @@ class NativeRPCFlutterPlugin : FlutterPlugin, ActivityAware {
             val control = jsonObject?.get("control")?.jsonPrimitive?.contentOrNull.orEmpty()
             when (control) {
                 "reset" -> {
+                    val scope = jsonObject?.get("ffiScope")?.jsonPrimitive?.contentOrNull
+                    if (scope != null && connection?.ffiScope == scope && connection?.isActive == true) {
+                        reply.reply("ready")
+                        return@setMessageHandler
+                    }
                     connection?.close()
-                    connection = FlutterRPCConnection(transport).also { it.updateActivity(activity, host) }
-                    reply.reply("ready")
+                    connection = try {
+                        FlutterRPCConnection(transport, scope).also { it.updateActivity(activity, host) }
+                    } catch (_: NativeRPCError) {
+                        null
+                    }
+                    reply.reply(if (connection != null) "ready" else "invalid")
                 }
                 "close" -> {
                     connection?.close()
@@ -58,10 +69,10 @@ class NativeRPCFlutterPlugin : FlutterPlugin, ActivityAware {
                     if (data == null || active == null || !active.isActive) {
                         reply.reply("closed")
                     } else if (jsonObject != null) {
-                        active.handleReceivedJsonObject(jsonObject)
+                        active.native.handleReceivedJsonObject(jsonObject)
                         reply.reply("accepted")
                     } else {
-                        active.handleReceivedData(data)
+                        active.native.handleReceivedData(data)
                         reply.reply("accepted")
                     }
                 }
@@ -109,9 +120,22 @@ class NativeRPCFlutterPlugin : FlutterPlugin, ActivityAware {
  * Transports JSON-RPC messages over the Flutter String BasicMessageChannel while
  * delegating routing and service lifecycle to NativeRPC core.
  */
-internal class FlutterRPCConnection(private val channel: BasicMessageChannel<String>) :
-    NativeRPCConnection(NativeRPCConnectionType.FLUTTER) {
+internal class FlutterRPCConnection(
+    private val channel: BasicMessageChannel<String>,
+    val ffiScope: String? = null,
+) : NativeRPCStubDelegate {
     private val mainHandler = Handler(Looper.getMainLooper())
+    val native = if (ffiScope != null) {
+        NativeRPCFFIRuntime.bindFlutter(ffiScope, this)
+    } else {
+        CallbackConnection(NativeRPCConnectionType.FLUTTER) {}.also { it.stub.delegate = this }
+    }
+    val isActive get() = native.isActive
+    private val context get() = native.context
+
+    fun close() {
+        if (ffiScope != null) NativeRPCFFIRuntime.close(ffiScope) else native.close()
+    }
 
     fun updateActivity(activity: Activity?, host: NativeRPCHost? = null) {
         context.set(NativeRPCContextKeys.HOST, host)
@@ -119,11 +143,7 @@ internal class FlutterRPCConnection(private val channel: BasicMessageChannel<Str
             NativeRPCContextKeys.ACTIVITY_RESULT_REGISTRY,
             (host as? FlutterRPCHost)?.activityResults?.registry,
         )
-        updateHost(activity?.window?.decorView, activity)
-    }
-
-    override fun send(data: String) {
-        sendMessage(data, postResponseAction = null)
+        native.updateHost(activity?.window?.decorView, activity)
     }
 
     override fun sendMessage(data: String, postResponseAction: NativeRPCPostResponseAction?) {

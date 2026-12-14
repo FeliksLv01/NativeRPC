@@ -3,6 +3,7 @@ package com.nativerpc.native_rpc_example
 import com.nativerpc.core.NativeRPCError
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.core.RPCServiceRegister
+import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.LONG
 import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.STRING
 import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.UNIT
 import com.nativerpc.dsl.serviceDefinition
@@ -47,10 +48,10 @@ class CounterService : NativeRPCService() {
             count
         }
 
-        Function<Int>("increment") {
+        Function<Long>("increment", binaryParamsCodec = UNIT, binaryResultCodec = LONG) {
             count++
             emit("countChanged", mapOf("count" to count))
-            count
+            count.toLong()
         }
 
         Function<Int>("decrement") {

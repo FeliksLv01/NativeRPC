@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
+
+part 'ffi_client.dart';
 
 /// Protocol error returned by NativeRPC calls, preserving native error code and optional data.
 final class NativeRPCError implements Exception {
@@ -78,7 +82,12 @@ final class NativeRPCClient {
 
   Future<void> _handshake() async {
     _initializationAttempted = true;
-    final reply = await _channel.send(jsonEncode({'control': 'reset'})).timeout(timeout);
+    // Only generated/shared bindings use FFI. Dedicated messengers stay isolated.
+    final ffi = identical(_shared, this) ? NativeRPCFFIClient.shared : null;
+    final reply = await _channel.send(jsonEncode({
+      'control': 'reset',
+      if (ffi != null) 'ffiScope': ffi._scopeId(),
+    })).timeout(timeout);
     if (reply != 'ready') {
       throw const NativeRPCError(-32004, 'NativeRPC plugin is unavailable');
     }
@@ -247,6 +256,7 @@ final class NativeRPCClient {
     if (_closed) return;
     _closed = true;
     _channel.setMessageHandler(null);
+    if (identical(_shared, this)) NativeRPCFFIClient._shared?.dispose();
     _failPending(
       const NativeRPCError(-32004, 'NativeRPC connection closed'),
       'lifecycle',

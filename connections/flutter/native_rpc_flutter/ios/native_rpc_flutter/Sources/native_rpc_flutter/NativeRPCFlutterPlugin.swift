@@ -1,6 +1,7 @@
 import Flutter
 import Foundation
 @_exported import NativeRPCKit
+@_spi(Flutter) import NativeRPCKit
 import UIKit
 
 /// Establishes a dedicated NativeRPC transport for each Flutter Engine.
@@ -9,7 +10,8 @@ public final class NativeRPCFlutterPlugin: NSObject, FlutterPlugin, @unchecked S
 
     private let channel: FlutterBasicMessageChannel
     private let host: @MainActor () -> UIViewController?
-    private var connection: FlutterRPCConnection?
+    private var connection: NativeRPCConnection?
+    private var ffiScope: String?
     private var configureConnectionContext: (@MainActor (NativeRPCContext) -> Void)?
 
     private init(channel: FlutterBasicMessageChannel, host: @escaping @MainActor () -> UIViewController?) {
@@ -60,16 +62,32 @@ public final class NativeRPCFlutterPlugin: NSObject, FlutterPlugin, @unchecked S
 
         switch object["control"] as? String {
         case "reset":
-            connection?.close()
-            connection = FlutterRPCConnection(channel: channel)
+            let scope = object["ffiScope"] as? String
+            if let scope, scope == ffiScope, connection?.isActive == true {
+                reply("ready")
+                return
+            }
+            closeConnection()
+            if let scope {
+                do {
+                    connection = try NativeRPCFFIRuntime.shared.bindFlutter(scope: scope) { [weak self] frame in
+                        self?.channel.sendMessage(frame)
+                    }
+                    ffiScope = scope
+                } catch {
+                    reply("invalid")
+                    return
+                }
+            } else {
+                connection = FlutterRPCConnection(channel: channel)
+            }
             if let context = connection?.context {
                 configureConnectionContext?(context)
             }
             bindHost()
             reply("ready")
         case "close":
-            connection?.close()
-            connection = nil
+            closeConnection()
             reply("closed")
         default:
             guard let connection, connection.isActive else {
@@ -83,6 +101,17 @@ public final class NativeRPCFlutterPlugin: NSObject, FlutterPlugin, @unchecked S
     }
 
     @MainActor
+    private func closeConnection() {
+        if let ffiScope {
+            NativeRPCFFIRuntime.shared.close(ffiScope)
+            self.ffiScope = nil
+        } else {
+            connection?.close()
+        }
+        connection = nil
+    }
+
+    @MainActor
     private func bindHost() {
         let controller = host()
         connection?.updateHost(rootView: controller?.viewIfLoaded, rootViewController: controller)
@@ -93,8 +122,7 @@ public final class NativeRPCFlutterPlugin: NSObject, FlutterPlugin, @unchecked S
             channel.sendMessage("{\"control\":\"closed\"}")
             channel.setMessageHandler(nil)
             configureConnectionContext = nil
-            connection?.close()
-            connection = nil
+            closeConnection()
         }
     }
 }

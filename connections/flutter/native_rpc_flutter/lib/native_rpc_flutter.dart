@@ -6,5 +6,4 @@ library;
 
 export 'src/binary_codec.dart';
 export 'src/client.dart';
-export 'src/ffi_client.dart';
 export 'src/native_rpc.dart';

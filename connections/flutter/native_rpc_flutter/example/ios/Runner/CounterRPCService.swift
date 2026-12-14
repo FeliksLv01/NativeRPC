@@ -20,10 +20,10 @@ final class CounterRPCService: NativeRPCService, @unchecked Sendable {
             self.count
         }
 
-        Function("increment") { () -> Int in
+        Function("increment") { () -> Int64 in
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
-            return self.count
+            return Int64(self.count)
         }
 
         Function("decrement") { () -> Int in

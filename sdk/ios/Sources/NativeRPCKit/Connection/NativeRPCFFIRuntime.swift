@@ -7,6 +7,18 @@
 
 import Foundation
 
+/// The Flutter transport may attach after the first synchronous FFI call.
+private final class FlutterScopeConnection: NativeRPCConnection, @unchecked Sendable {
+    @MainActor var deliver: (@MainActor @Sendable (String) -> Void)?
+
+    override func send(_ jsonString: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isActive else { return }
+            self.deliver?(jsonString)
+        }
+    }
+}
+
 /// Manages FFI connection scopes backed by real `NativeRPCConnection` + `NativeRPCStub`.
 public final class NativeRPCFFIRuntime: @unchecked Sendable {
     public static let shared = NativeRPCFFIRuntime()
@@ -28,7 +40,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         syncServices: [String] = []
     ) throws -> String {
         let scope = UUID().uuidString
-        let connection = NativeRPCConnection(connectionType: connectionType)
+        let connection = FlutterScopeConnection(connectionType: connectionType)
         do {
             for name in Set(syncServices) where !name.isEmpty {
                 _ = try connection.stub?.holder(named: name)
@@ -41,23 +53,46 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         return scope
     }
 
-    /// Synchronous binary RPC call routed through `NativeRPCStub` and its interceptors.
+    /// Bind the engine's BasicMessageChannel once. The FFI scope owns the connection.
+    @_spi(Flutter) @MainActor
+    public func bindFlutter(scope: String, send: @escaping @MainActor @Sendable (String) -> Void) throws -> NativeRPCConnection {
+        guard let connection = lock.withLock({ connections[scope]?.connection }) as? FlutterScopeConnection,
+              connection.connectionType == .flutter, connection.isActive, connection.deliver == nil else {
+            throw NativeRPCError.connectionError("Unavailable Flutter scope")
+        }
+        connection.deliver = send
+        return connection
+    }
+
+    private func syncStub(scope: String, service: String, method: String) throws -> NativeRPCStub {
+        let (stub, isFlutter) = try lock.withLock {
+            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
+                throw NativeRPCError.connectionError("Connection closed")
+            }
+            if let allowed = entry.syncMethods, !allowed.contains("\(service).\(method)") {
+                throw NativeRPCError.methodNotFound("\(service).\(method)")
+            }
+            return (stub, entry.syncMethods == nil && entry.connection.connectionType == .flutter)
+        }
+        if isFlutter && stub.cachedHolder(named: service) == nil {
+            // Only a cold lookup needs the main actor. Never hold the scope lock during a hop.
+            if Thread.isMainThread {
+                _ = try MainActor.assumeIsolated { try stub.holder(named: service) }
+            } else {
+                _ = try DispatchQueue.main.sync { try stub.holder(named: service) }
+            }
+        }
+        return stub
+    }
+
+    /// Synchronous binary RPC call routed through the stub and its interceptors.
     public func callBinarySync(
         scope: String,
         service: String,
         method: String,
         payload: UnsafeRawBufferPointer
     ) throws -> Data {
-        let stub: NativeRPCStub = try lock.withLock {
-            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
-                throw NativeRPCError.connectionError("Connection closed")
-            }
-            let qualified = "\(service).\(method)"
-            if let allowed = entry.syncMethods, !allowed.contains(qualified) {
-                throw NativeRPCError.methodNotFound(qualified)
-            }
-            return stub
-        }
+        let stub = try syncStub(scope: scope, service: service, method: method)
         return try stub.handleBinaryCallSync(service: service, method: method, payload: payload)
     }
 
@@ -84,12 +119,7 @@ public final class NativeRPCFFIRuntime: @unchecked Sendable {
         method: String,
         jsonData: Data
     ) throws -> Data {
-        let stub: NativeRPCStub = try lock.withLock {
-            guard let entry = connections[scope], entry.connection.isActive, let stub = entry.connection.stub else {
-                throw NativeRPCError.connectionError("Connection closed")
-            }
-            return stub
-        }
+        let stub = try syncStub(scope: scope, service: service, method: method)
         return try stub.handleJSONCallSync(service: service, method: method, jsonData: jsonData)
     }
 
