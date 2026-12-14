@@ -2,6 +2,7 @@ package com.nativerpc.core
 
 import com.nativerpc.dsl.NativeRPCReplyBeforeActionResult
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -113,73 +114,40 @@ class NativeRPCStub(
         }
     }
 
-    fun handleIncomingMessage(data: String) {
-        scope.launch {
-            try {
-                val message = parseMessage(data)
+    // Keep subscription transitions in wire order, even across suspensions on Main.
+    private val incoming = Channel<() -> NativeRPCIncomingMessage>(Channel.UNLIMITED)
 
-                when (message) {
-                    is NativeRPCIncomingMessage.Call -> {
-                        delegate?.trace(
-                            NativeRPCTraceEvent.CallReceived(
-                                requestId = message.request.id,
-                                method = message.request.method,
-                                params = message.request.params,
-                                connectionType = context.connectionTypeDescription,
-                            ),
-                        )
-                        handleCallRequest(message.request)
+    init {
+        scope.launch {
+            for (parse in incoming) {
+                try {
+                    when (val message = parse()) {
+                        is NativeRPCIncomingMessage.Call -> scope.launch { handleCallRequest(message.request) }
+                        is NativeRPCIncomingMessage.Subscribe -> updateSubscription(message.request.id) {
+                            handleSubscribe(message.request)
+                        }
+                        is NativeRPCIncomingMessage.Unsubscribe -> updateSubscription(message.request.id) {
+                            handleUnsubscribe(message.request)
+                        }
                     }
-                    is NativeRPCIncomingMessage.Subscribe -> {
-                        handleSubscribe(message.request)
-                    }
-                    is NativeRPCIncomingMessage.Unsubscribe -> {
-                        handleUnsubscribe(message.request)
-                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NativeRPCError) {
+                    sendError("unknown", e)
+                } catch (e: Exception) {
+                    sendError("unknown", NativeRPCError.parseError(e.message))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NativeRPCError) {
-                sendError("unknown", e)
-            } catch (e: Exception) {
-                val rpcError = NativeRPCError.parseError(e.message)
-                sendError("unknown", rpcError)
             }
         }
     }
 
+    fun handleIncomingMessage(data: String) {
+        incoming.trySend { parseMessage(data) }
+    }
+
     /** Handles an already-parsed message without re-parsing the JSON frame. */
     internal fun handleParsedMessage(message: NativeRPCIncomingMessage) {
-        scope.launch {
-            try {
-                when (message) {
-                    is NativeRPCIncomingMessage.Call -> {
-                        delegate?.trace(
-                            NativeRPCTraceEvent.CallReceived(
-                                requestId = message.request.id,
-                                method = message.request.method,
-                                params = message.request.params,
-                                connectionType = context.connectionTypeDescription,
-                            ),
-                        )
-                        handleCallRequest(message.request)
-                    }
-                    is NativeRPCIncomingMessage.Subscribe -> handleSubscribe(message.request)
-                    is NativeRPCIncomingMessage.Unsubscribe -> handleUnsubscribe(message.request)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: NativeRPCError) {
-                val id = when (message) {
-                    is NativeRPCIncomingMessage.Call -> message.request.id
-                    is NativeRPCIncomingMessage.Subscribe -> message.request.id
-                    is NativeRPCIncomingMessage.Unsubscribe -> message.request.id
-                }
-                sendError(id, e)
-            } catch (e: Exception) {
-                sendError("unknown", NativeRPCError.internalError(e.message))
-            }
-        }
+        incoming.trySend { message }
     }
 
     /** Dispatches an already-parsed synchronous call through Stub with full trace events. */
@@ -235,14 +203,7 @@ class NativeRPCStub(
 
     /** Handles an already-deserialized JSON object without re-parsing the raw string. */
     internal fun handleIncomingJsonObject(jsonObject: JsonObject) {
-        try {
-            val message = parseMessage(jsonObject)
-            handleParsedMessage(message)
-        } catch (e: NativeRPCError) {
-            sendError("unknown", e)
-        } catch (e: Exception) {
-            sendError("unknown", NativeRPCError.parseError(e.message))
-        }
+        incoming.trySend { parseMessage(jsonObject) }
     }
 
     internal fun parseMessage(data: String): NativeRPCIncomingMessage = Companion.parseMessage(data)
@@ -256,6 +217,14 @@ class NativeRPCStub(
         var serviceEntered = false
 
         try {
+            delegate?.trace(
+                NativeRPCTraceEvent.CallReceived(
+                    requestId = request.id,
+                    method = request.method,
+                    params = request.params,
+                    connectionType = context.connectionTypeDescription,
+                ),
+            )
             val result = withContext(Dispatchers.Main.immediate) {
                 val service = getService(serviceName)
                 if (!service.canHandle(methodName)) {
@@ -332,63 +301,49 @@ class NativeRPCStub(
         }
     }
 
-    private suspend fun handleSubscribe(request: NativeRPCSubscribeRequest) {
-        val serviceName = request.service
-        val eventName = request.eventName
-        val fullEventName = request.event
-
-        val service: NativeRPCService
+    private suspend fun updateSubscription(id: String, update: () -> Unit) {
         try {
-            service = withContext(Dispatchers.Main.immediate) {
-                getService(serviceName).also { service ->
-                    if (!service.definitionContainer.hasEvent(eventName)) {
-                        throw NativeRPCError.eventNotDeclared(eventName, serviceName)
-                    }
-                }
-            }
+            withContext(Dispatchers.Main.immediate) { update() }
         } catch (e: CancellationException) {
-            throw e
+            currentCoroutineContext().ensureActive()
+            sendError(id, NativeRPCError.connectionError("Subscription cancelled"))
+            return
         } catch (e: NativeRPCError) {
-            sendError(request.id, e)
+            sendError(id, e)
             return
         } catch (e: Exception) {
-            sendError(request.id, NativeRPCError.internalError(e.message))
+            sendError(id, NativeRPCError.internalError(e.message))
             return
         }
-
-        val currentCount = subscriptions.getOrDefault(fullEventName, 0)
-        val isFirstSubscriber = currentCount == 0
-        subscriptions[fullEventName] = currentCount + 1
-
-        if (isFirstSubscriber) {
-            withContext(Dispatchers.Main.immediate) {
-                service.onStartObserving(eventName)
-            }
-        }
-
-        val response = NativeRPCResponse.success(request.id, JsonPrimitive(true))
-        sendResponse(response)
+        sendResponse(NativeRPCResponse.success(id, JsonPrimitive(true)))
     }
 
-    private suspend fun handleUnsubscribe(request: NativeRPCUnsubscribeRequest) {
-        val serviceName = request.service
-        val eventName = request.eventName
-        val fullEventName = request.event
-
-        val currentCount = subscriptions.getOrDefault(fullEventName, 0)
-        val newCount = maxOf(0, currentCount - 1)
-        subscriptions[fullEventName] = newCount
-
-        val noMoreSubscribers = newCount == 0
-
-        if (noMoreSubscribers) {
-            withContext(Dispatchers.Main.immediate) {
-                services[serviceName]?.onStopObserving(eventName)
-            }
+    private fun handleSubscribe(request: NativeRPCSubscribeRequest) {
+        val service = getService(request.service)
+        if (!service.definitionContainer.hasEvent(request.eventName)) {
+            throw NativeRPCError.eventNotDeclared(request.eventName, request.service)
         }
 
-        val response = NativeRPCResponse.success(request.id, JsonPrimitive(true))
-        sendResponse(response)
+        val count = subscriptions[request.event] ?: 0
+        subscriptions[request.event] = count + 1
+        if (count == 0) {
+            try {
+                service.onStartObserving(request.eventName)
+            } catch (e: Exception) {
+                subscriptions.remove(request.event)
+                throw e
+            }
+        }
+    }
+
+    private fun handleUnsubscribe(request: NativeRPCUnsubscribeRequest) {
+        val count = subscriptions[request.event] ?: return
+        if (count == 1) {
+            subscriptions.remove(request.event)
+            services[request.service]?.onStopObserving(request.eventName)
+        } else {
+            subscriptions[request.event] = count - 1
+        }
     }
 
     fun sendEvent(notification: NativeRPCNotification) {
@@ -456,6 +411,7 @@ class NativeRPCStub(
 
     fun shutdown() {
         scope.cancel()
+        incoming.cancel()
 
         servicesLock.write {
             for ((name, service) in services) {
