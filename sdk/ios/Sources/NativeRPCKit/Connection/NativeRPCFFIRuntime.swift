@@ -11,7 +11,7 @@ import Foundation
 public final class NativeRPCFFIRuntime: @unchecked Sendable {
     public static let shared = NativeRPCFFIRuntime()
 
-    private let lock = NSRecursiveLock()
+    private let lock = NativeRPCLock()
     private struct Scope {
         let connection: NativeRPCConnection
         let syncMethods: Set<String>?

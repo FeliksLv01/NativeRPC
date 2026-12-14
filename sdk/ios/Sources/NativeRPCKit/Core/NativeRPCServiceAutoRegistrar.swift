@@ -1,48 +1,22 @@
-//
-//  NativeRPCServiceAutoRegistrar.swift
-//  NativeRPCKit
-//
-
-import Foundation
-
-/// Automatically registers all services marked with `@RPCServiceRegister` macro
-/// to `NativeRPCServiceCenter`.
-///
-/// The registrar scans the Mach-O `__DATA_CONST,__nrpc_service` section to find
-/// all services registered at compile time via the `@RPCServiceRegister` macro,
-/// then registers them with `NativeRPCServiceCenter.shared`.
+/// Serialize scans and test resets. A concurrent caller must wait until all services are published.
 enum NativeRPCServiceAutoRegistrar {
-    
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var hasRegistered = false
+    private static let lock = NativeRPCLock()
+    private nonisolated(unsafe) static var complete = false
 
-    /// Scans and registers all services marked with `@RPCServiceRegister`.
-    ///
-    /// This method is idempotent and thread-safe — calling it multiple times
-    /// after the first successful scan is a no-op until `NativeRPCServiceCenter.reset()`
-    /// is invoked in tests.
-    static func registerAll() {
-        let shouldScan: Bool = lock.withLock {
-            if hasRegistered {
-                return false
+    static func registerAll(in center: NativeRPCServiceCenter) {
+        lock.withLock {
+            guard !complete else { return }
+            for case let service as NativeRPCService.Type in NativeRPCServiceScanner.scan() {
+                center.register(service)
             }
-            hasRegistered = true
-            return true
-        }
-        guard shouldScan else { return }
-
-        let serviceTypes = NativeRPCServiceScanner.scan()
-        for serviceType in serviceTypes {
-            if let serviceClass = serviceType as? NativeRPCService.Type {
-                NativeRPCServiceCenter.shared.register(serviceClass)
-            }
+            complete = true
         }
     }
-    
-    /// Resets the one-time scan flag (called by `NativeRPCServiceCenter.reset()`).
-    static func resetForTesting() {
+
+    static func resetForTesting(_ clear: () -> Void) {
         lock.withLock {
-            hasRegistered = false
+            clear()
+            complete = false
         }
     }
 }

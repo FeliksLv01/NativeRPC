@@ -75,7 +75,10 @@ final class NativeRPCStub: @unchecked Sendable {
     /// where eventFullName = "service.event"
     private var subscriptions: [String: Int] = [:]
     
-    /// Serial queue for thread-safe operations
+    // Raw, parsed and WebView frames share one receive order. Service bodies run independently.
+    private let incoming = DispatchQueue(label: "com.nativerpc.incoming")
+
+    /// Concurrent reads and barrier writes for holder and subscription state.
     private let queue = DispatchQueue(label: "com.nativerpc.stub", attributes: .concurrent)
     
     /// JSON encoder for messages
@@ -214,25 +217,20 @@ final class NativeRPCStub: @unchecked Sendable {
     ///
     /// - Parameter data: The raw JSON message data
     func handleIncomingMessage(_ data: Data) {
-        Task {
+        incoming.async { [weak self] in
             do {
-                let message = try NativeRPCMessageParser.parse(data)
-                await dispatchParsedMessage(message)
+                try self?.dispatchParsedMessage(NativeRPCMessageParser.parse(data))
             } catch let error as NativeRPCError {
-                sendError(id: "unknown", error: error)
+                self?.sendError(id: "unknown", error: error)
             } catch {
-                let rpcError = NativeRPCError.parseError(error.localizedDescription)
-                sendError(id: "unknown", error: rpcError)
+                self?.sendError(id: "unknown", error: .parseError(error.localizedDescription))
             }
         }
     }
 
-    /// Handle an already-parsed incoming message without re-parsing the JSON frame.
     func handleParsedMessage(_ message: NativeRPCIncomingMessage) {
         let box = SendableIncomingMessageBox(message: message)
-        Task {
-            await dispatchParsedMessage(box.message)
-        }
+        incoming.async { [weak self] in self?.dispatchParsedMessage(box.message) }
     }
 
     /// Handle an already-deserialized JSON dictionary without re-parsing raw bytes.
@@ -247,7 +245,7 @@ final class NativeRPCStub: @unchecked Sendable {
         }
     }
 
-    private func dispatchParsedMessage(_ message: NativeRPCIncomingMessage) async {
+    private func dispatchParsedMessage(_ message: NativeRPCIncomingMessage) {
         let startTime = Date()
 
         switch message {
@@ -261,7 +259,7 @@ final class NativeRPCStub: @unchecked Sendable {
                 params: request.params
             )
             interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-            await handleCallRequest(request, requestInfo: requestInfo, startTime: startTime)
+            Task { await handleCallRequest(requestInfo, startTime: startTime) }
 
         case .subscribe(let request):
             let requestInfo = NativeRPCRequestInfo(
@@ -273,7 +271,10 @@ final class NativeRPCStub: @unchecked Sendable {
                 params: request.params
             )
             interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-            await handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.closed else { return }
+                self.handleSubscribe(request, requestInfo: requestInfo, startTime: startTime)
+            }
 
         case .unsubscribe(let request):
             let requestInfo = NativeRPCRequestInfo(
@@ -285,14 +286,17 @@ final class NativeRPCStub: @unchecked Sendable {
                 params: nil
             )
             interceptors.willProcessRequest(requestInfo, context: interceptorContext)
-            handleUnsubscribe(request, requestInfo: requestInfo, startTime: startTime)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.closed else { return }
+                self.handleUnsubscribe(request, requestInfo: requestInfo, startTime: startTime)
+            }
         }
     }
     
     /// Handle a call request
-    private func handleCallRequest(_ request: NativeRPCRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) async {
-        let serviceName = request.service
-        let methodName = request.methodName
+    private func handleCallRequest(_ requestInfo: NativeRPCRequestInfo, startTime: Date) async {
+        let serviceName = requestInfo.service
+        let methodName = requestInfo.methodName
         
         // Get the holder (creates service + definition if needed)
         let holder: ServiceHolder
@@ -300,16 +304,16 @@ final class NativeRPCStub: @unchecked Sendable {
             holder = try await self.holder(named: serviceName)
         } catch let error as NativeRPCError {
             let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.failure(id: requestInfo.id, error: error, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
+            sendError(id: requestInfo.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
             return
         } catch {
             let rpcError = NativeRPCError.internalError(error.localizedDescription)
             let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: rpcError, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.failure(id: requestInfo.id, error: rpcError, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: rpcError, responseInfo: responseInfo, requestInfo: requestInfo)
+            sendError(id: requestInfo.id, error: rpcError, responseInfo: responseInfo, requestInfo: requestInfo)
             return
         }
         
@@ -317,14 +321,14 @@ final class NativeRPCStub: @unchecked Sendable {
         guard holder.definition.canHandle(method: methodName) else {
             let error = NativeRPCError.methodNotFound(methodName, service: serviceName)
             let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.failure(id: requestInfo.id, error: error, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
+            sendError(id: requestInfo.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
             return
         }
         
         // Convert params to args array
-        let params = request.params
+        let params = requestInfo.params
         let args: [Any]
         if let paramsArray = params as? [Any] {
             args = paramsArray
@@ -342,130 +346,73 @@ final class NativeRPCStub: @unchecked Sendable {
             let duration = Date().timeIntervalSince(startTime)
             
             // Notify interceptors
-            let responseInfo = NativeRPCResponseInfo.success(id: request.id, result: result, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.success(id: requestInfo.id, result: result, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
             
             // Send success response
-            let response = NativeRPCResponse(id: request.id, result: result)
+            let response = NativeRPCResponse(id: requestInfo.id, result: result)
             sendResponse(response, responseInfo: responseInfo, requestInfo: requestInfo)
         } catch let error as NativeRPCError {
             let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.failure(id: requestInfo.id, error: error, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
+            sendError(id: requestInfo.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
         } catch {
             let rpcError = NativeRPCError.internalError(error.localizedDescription)
             let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: rpcError, duration: duration)
+            let responseInfo = NativeRPCResponseInfo.failure(id: requestInfo.id, error: rpcError, duration: duration)
             interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: rpcError, responseInfo: responseInfo, requestInfo: requestInfo)
+            sendError(id: requestInfo.id, error: rpcError, responseInfo: responseInfo, requestInfo: requestInfo)
         }
     }
     
-    /// Handle a subscribe request
-    private func handleSubscribe(_ request: NativeRPCSubscribeRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) async {
-        let serviceName = request.service
-        let eventName = request.eventName
-        let eventFullName = request.event
-        
-        // Get the holder (creates service + definition if needed)
-        let holder: ServiceHolder
+    @MainActor
+    private func handleSubscribe(_ request: NativeRPCSubscribeRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) {
         do {
-            holder = try await self.holder(named: serviceName)
-        } catch let error as NativeRPCError {
-            let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
-            interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
-            return
+            let holder = try holder(named: request.service)
+            guard holder.definition.hasEvent(request.eventName) else {
+                throw NativeRPCError.eventNotDeclared(request.eventName, service: request.service)
+            }
+            let first = queue.sync(flags: .barrier) {
+                subscriptions[request.event, default: 0] += 1
+                return subscriptions[request.event] == 1
+            }
+            acknowledgeSubscription(requestInfo, startTime: startTime)
+            // Hooks can synchronously emit events or close the connection. Never run them under the barrier.
+            if first && !closed {
+                holder.definition.startObserving(event: request.eventName, params: request.params)
+            }
         } catch {
-            let rpcError = NativeRPCError.internalError(error.localizedDescription)
-            let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: rpcError, duration: duration)
-            interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: rpcError, responseInfo: responseInfo, requestInfo: requestInfo)
-            return
-        }
-        
-        // Validate event is declared via definition
-        guard holder.definition.hasEvent(eventName) else {
-            let error = NativeRPCError.eventNotDeclared(eventName, service: serviceName)
-            let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.failure(id: request.id, error: error, duration: duration)
-            interceptors.didProcessRequest(responseInfo, for: requestInfo, context: interceptorContext)
-            sendError(id: request.id, error: error, responseInfo: responseInfo, requestInfo: requestInfo)
-            return
-        }
-        
-        // Capture definition for observing callback
-        let definition = holder.definition
-        queue.async(flags: .barrier) { [weak self] in
-            guard let self = self else { return }
-            
-            // Increment subscription count
-            let currentCount = self.subscriptions[eventFullName] ?? 0
-            let isFirstSubscriber = currentCount == 0
-            self.subscriptions[eventFullName] = currentCount + 1
-            
-            // Notify definition if this is the first subscriber
-            let shouldStartObserving = isFirstSubscriber
-            
-            // Notify interceptors
-            let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.success(id: request.id, result: true, duration: duration)
-            self.interceptors.didProcessRequest(responseInfo, for: requestInfo, context: self.interceptorContext)
-            
-            // Send success response
-            let response = NativeRPCResponse(id: request.id, result: true)
-            self.sendResponse(response, responseInfo: responseInfo, requestInfo: requestInfo)
-
-            if shouldStartObserving {
-                Task { @MainActor in
-                    definition.startObserving(event: eventName, params: request.params)
-                }
-            }
+            let rpcError = error as? NativeRPCError ?? .internalError(error.localizedDescription)
+            let info = NativeRPCResponseInfo.failure(id: request.id, error: rpcError, duration: Date().timeIntervalSince(startTime))
+            interceptors.didProcessRequest(info, for: requestInfo, context: interceptorContext)
+            sendError(id: request.id, error: rpcError, responseInfo: info, requestInfo: requestInfo)
         }
     }
-    
-    /// Handle an unsubscribe request
+
+    @MainActor
     private func handleUnsubscribe(_ request: NativeRPCUnsubscribeRequest, requestInfo: NativeRPCRequestInfo, startTime: Date) {
-        let serviceName = request.service
-        let eventName = request.eventName
-        let eventFullName = request.event
-        
-        queue.async(flags: .barrier) { [weak self] in
-            guard let self = self else { return }
-            
-            // Decrement subscription count
-            let currentCount = self.subscriptions[eventFullName] ?? 0
-            let newCount = max(0, currentCount - 1)
-            let noMoreSubscribers = currentCount > 0 && newCount == 0
-            if newCount == 0 {
-                self.subscriptions.removeValue(forKey: eventFullName)
-            } else {
-                self.subscriptions[eventFullName] = newCount
+        let last: ServiceHolder? = queue.sync(flags: .barrier) {
+            guard let count = subscriptions[request.event] else { return nil }
+            if count > 1 {
+                subscriptions[request.event] = count - 1
+                return nil
             }
-            
-            // Notify definition if no more subscribers
-            let definition = noMoreSubscribers ? self.holders[serviceName]?.definition : nil
-            
-            // Notify interceptors
-            let duration = Date().timeIntervalSince(startTime)
-            let responseInfo = NativeRPCResponseInfo.success(id: request.id, result: true, duration: duration)
-            self.interceptors.didProcessRequest(responseInfo, for: requestInfo, context: self.interceptorContext)
-            
-            // Send success response
-            let response = NativeRPCResponse(id: request.id, result: true)
-            self.sendResponse(response, responseInfo: responseInfo, requestInfo: requestInfo)
-
-            if let definition {
-                Task { @MainActor in
-                    definition.stopObserving(event: eventName)
-                }
-            }
+            subscriptions.removeValue(forKey: request.event)
+            return holders[request.service]
+        }
+        acknowledgeSubscription(requestInfo, startTime: startTime)
+        if !closed {
+            last?.definition.stopObserving(event: request.eventName)
         }
     }
-    
+
+    private func acknowledgeSubscription(_ request: NativeRPCRequestInfo, startTime: Date) {
+        let info = NativeRPCResponseInfo.success(id: request.id, result: true, duration: Date().timeIntervalSince(startTime))
+        interceptors.didProcessRequest(info, for: request, context: interceptorContext)
+        sendResponse(NativeRPCResponse(id: request.id, result: true), responseInfo: info, requestInfo: request)
+    }
+
     // MARK: - Event Sending
     
     /// Send an event notification to the client

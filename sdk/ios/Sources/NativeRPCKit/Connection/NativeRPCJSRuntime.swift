@@ -10,7 +10,7 @@ public final class NativeRPCJSRuntime: NSObject, @unchecked Sendable {
         let emit: @Sendable (String, String) -> Void
     }
 
-    private let lock = NSRecursiveLock()
+    private let lock = NativeRPCLock()
     private var sessions: [String: Session] = [:]
 
     @MainActor

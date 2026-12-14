@@ -77,7 +77,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     
     /// Track frameId for each request ID (for iframe support)
     private var pendingFrameIds: [String: String] = [:]
-    private let frameIdLock = NSLock()
+    private let frameIdLock = NativeRPCLock()
     
     // MARK: - Initialization
     
@@ -146,9 +146,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         // Extract and store frameId from the same parsed dictionary (for iframe support)
         if let requestId = json["id"] as? String,
            let frameId = json["frameId"] as? String {
-            frameIdLock.lock()
-            pendingFrameIds[requestId] = frameId
-            frameIdLock.unlock()
+            frameIdLock.withLock { pendingFrameIds[requestId] = frameId }
             log("Stored frameId '\(frameId)' for request '\(requestId)'")
         }
 
@@ -236,9 +234,10 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         log("Sending to JS: \(jsonWithFrameId)")
         
         DispatchQueue.main.async { [weak self] in
-            self?.webView?.evaluateJavaScript(script) { _, error in
+            guard let self, self.isActive else { return }
+            self.webView?.evaluateJavaScript(script) { _, error in
                 if let error = error {
-                    self?.log("JS eval error: \(error)")
+                    self.log("JS eval error: \(error)")
                 }
             }
         }
@@ -249,6 +248,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     /// Close the connection and detach from WebView.
     @MainActor
     public override func close() {
+        guard isActive else { return }
         // Detach from WebView
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
         
@@ -256,9 +256,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         messageHandler = nil
         
         // Clear frameId tracking
-        frameIdLock.lock()
-        pendingFrameIds.removeAll()
-        frameIdLock.unlock()
+        frameIdLock.withLock { pendingFrameIds.removeAll() }
         
         // Call super to clean up stub and context
         super.close()
@@ -270,9 +268,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
     
     /// Inject the stored frameId into a response message.
     private func injectFrameIdIntoResponse(_ jsonString: String) -> String {
-        frameIdLock.lock()
-        let hasPending = !pendingFrameIds.isEmpty
-        frameIdLock.unlock()
+        let hasPending = frameIdLock.withLock { !pendingFrameIds.isEmpty }
         guard hasPending else { return jsonString }
 
         guard let data = jsonString.data(using: .utf8),
@@ -287,9 +283,7 @@ public final class WebViewNativeRPCConnection: NativeRPCConnection, @unchecked S
         }
         
         // Look up and remove the stored frameId
-        frameIdLock.lock()
-        let frameId = pendingFrameIds.removeValue(forKey: requestId)
-        frameIdLock.unlock()
+        let frameId = frameIdLock.withLock { pendingFrameIds.removeValue(forKey: requestId) }
         
         guard let frameId = frameId else {
             return jsonString

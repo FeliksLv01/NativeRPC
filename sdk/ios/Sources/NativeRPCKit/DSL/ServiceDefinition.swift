@@ -105,48 +105,7 @@ public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnyS
         encodable.encodeBinary(to: writer)
         return writer.toData()
     }
-    
-    private func decodeParams(from args: [Any]) throws -> Params {
-        // VoidParams special handling - no params needed
-        if Params.self == VoidParams.self {
-            return VoidParams() as! Params
-        }
-        
-        // Extract dictionary from args
-        guard let dict = args.first as? [String: Any] else {
-            throw NativeRPCError.invalidParams("Expected params dictionary, got: \(type(of: args.first ?? "nil"))")
-        }
-        
-        // Use JSONDecoder to decode
-        do {
-            let data = try JSONSerialization.data(withJSONObject: dict)
-            return try JSONDecoder().decode(Params.self, from: data)
-        } catch let error as DecodingError {
-            throw NativeRPCError.invalidParams(describeDecodingError(error))
-        }
-    }
-    
-    private func encodeResult(_ result: R) throws -> Any {
-        // For VoidResult, return nil
-        if R.self == VoidResult.self {
-            return NSNull()
-        }
-        
-        // For basic types, return directly (they are already JSON-compatible)
-        if result is Int || result is Double || result is String || result is Bool {
-            return result
-        }
-        
-        // For arrays and dictionaries of basic types, return directly
-        if result is [Any] || result is [String: Any] {
-            return result
-        }
-        
-        // For complex Encodable types, encode to JSON-compatible dictionary/array
-        let data = try JSONEncoder().encode(result)
-        return try JSONSerialization.jsonObject(with: data)
-    }
-    
+
     // MARK: - Fluent API
     
     /// Run on a background queue instead of main thread.
@@ -241,47 +200,6 @@ public final class AsyncFunctionDefinition<Params: Decodable & Sendable, R: Enco
         encodable.encodeBinary(to: writer)
         return writer.toData()
     }
-    
-    private func decodeParams(from args: [Any]) throws -> Params {
-        // VoidParams special handling - no params needed
-        if Params.self == VoidParams.self {
-            return VoidParams() as! Params
-        }
-        
-        // Extract dictionary from args
-        guard let dict = args.first as? [String: Any] else {
-            throw NativeRPCError.invalidParams("Expected params dictionary, got: \(type(of: args.first ?? "nil"))")
-        }
-        
-        // Use JSONDecoder to decode
-        do {
-            let data = try JSONSerialization.data(withJSONObject: dict)
-            return try JSONDecoder().decode(Params.self, from: data)
-        } catch let error as DecodingError {
-            throw NativeRPCError.invalidParams(describeDecodingError(error))
-        }
-    }
-    
-    private func encodeResult(_ result: R) throws -> Any {
-        // For VoidResult, return nil
-        if R.self == VoidResult.self {
-            return NSNull()
-        }
-        
-        // For basic types, return directly (they are already JSON-compatible)
-        if result is Int || result is Double || result is String || result is Bool {
-            return result
-        }
-        
-        // For arrays and dictionaries of basic types, return directly
-        if result is [Any] || result is [String: Any] {
-            return result
-        }
-        
-        // For complex Encodable types, encode to JSON-compatible dictionary/array
-        let data = try JSONEncoder().encode(result)
-        return try JSONSerialization.jsonObject(with: data)
-    }
 }
 
 // MARK: - Other Definitions
@@ -367,6 +285,24 @@ public struct LifecycleDefinition: AnyServiceDefinitionElement {
 }
 
 // MARK: - Helper Functions
+
+private func decodeParams<Params: Decodable>(from args: [Any]) throws -> Params {
+    if Params.self == VoidParams.self { return VoidParams() as! Params }
+    guard let object = args.first as? [String: Any] else {
+        throw NativeRPCError.invalidParams("Expected params dictionary, got: \(type(of: args.first ?? "nil"))")
+    }
+    do {
+        return try NativeRPCObjectDecoder(value: object).decode(Params.self)
+    } catch let error as DecodingError {
+        throw NativeRPCError.invalidParams(describeDecodingError(error))
+    }
+}
+
+private func encodeResult<R: Encodable>(_ result: R) throws -> Any {
+    if R.self == VoidResult.self { return NSNull() }
+    if result is Int || result is Double || result is String || result is Bool { return result }
+    return try NativeRPCObjectEncoder.object(result)
+}
 
 /// Describe a DecodingError for user-friendly error messages
 private func describeDecodingError(_ error: DecodingError) -> String {

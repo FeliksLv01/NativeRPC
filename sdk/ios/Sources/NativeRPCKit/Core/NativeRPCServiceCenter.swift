@@ -105,10 +105,9 @@ public final class NativeRPCServiceCenter: @unchecked Sendable {
     /// Scans and registers all services marked with `@RPCServiceRegister`.
     ///
     /// This method is idempotent - calling it multiple times has no effect
-    /// after the first successful registration. Thread-safe via Swift's
-    /// static let dispatch_once semantics.
+    /// after the first successful registration. Concurrent callers wait for completion.
     public func autoScan() {
-        NativeRPCServiceAutoRegistrar.registerAll()
+        NativeRPCServiceAutoRegistrar.registerAll(in: self)
     }
     
     /// Register a service type with the service center.
@@ -234,11 +233,10 @@ public final class NativeRPCServiceCenter: @unchecked Sendable {
     
     /// Remove all registered services. Primarily for testing.
     public func reset() {
-        rwLock.withWriteLock {
-            registrations.removeAll()
+        NativeRPCServiceAutoRegistrar.resetForTesting {
+            rwLock.withWriteLock { registrations.removeAll() }
         }
         interceptors.removeAll()
-        NativeRPCServiceAutoRegistrar.resetForTesting()
     }
     
     // MARK: - Interceptors
