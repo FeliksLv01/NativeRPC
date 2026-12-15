@@ -17,9 +17,9 @@ export interface NativeRPCClient {
 export class {{name}}RPCService {
   constructor(private readonly client: NativeRPCClient) {}
 {{#methods}}
-  {{^sync}}async {{/sync}}{{name}}({{#hasParams}}params: {{params}}{{/hasParams}}): {{^sync}}Promise<{{/sync}}{{{resultType}}}{{^sync}}>{{/sync}} {
+  {{^sync}}async {{/sync}}{{name}}({{#hasParams}}params: {{params}}{{/hasParams}}{{{signature}}}): {{^sync}}Promise<{{/sync}}{{{resultType}}}{{^sync}}>{{/sync}} {
 {{#platformGuard}}    if (this.client.platform !== '{{platform}}') throw new Error('Unsupported platform for {{service}}.{{name}}');
-{{/platformGuard}}    return this.client.{{#sync}}callSync{{/sync}}{{^sync}}call{{/sync}}('{{service}}.{{name}}'{{#hasParams}}, params{{/hasParams}}{{#layout}}{{^hasParams}}, undefined{{/hasParams}}, {{{layout}}}{{/layout}});
+{{/platformGuard}}    return this.client.{{#sync}}callSync{{/sync}}{{^sync}}call{{/sync}}('{{service}}.{{name}}'{{#hasParams}}, params{{/hasParams}}{{#positional}}, [{{{args}}}]{{/positional}}{{#layout}}{{^hasParams}}{{^positional}}, undefined{{/positional}}{{/hasParams}}, {{{layout}}}{{/layout}});
   }
 {{/methods}}{{#events}}
   async on{{upperName}}(listener: (payload: {{{type}}}) => void): Promise<() => Promise<void>> {

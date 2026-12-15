@@ -542,14 +542,14 @@ test('Dart formatting is opt-in and default generation and CLI checks need no Da
   }
 });
 
-test('caller-thread contract generates a direct TS return and opt-in native handlers', () => {
+test('caller-thread contract generates a direct TS return and native Function handlers', () => {
   const modules = parse(fixture.replace('clear(): Promise<void>', 'version(): string'));
   const ts = renderContracts(modules, 'typescript');
   assert.match(ts, /version\(\): string/);
   assert.match(ts, /callSync\('sample.version'\)/);
   assert.match(ts, /async fetch\(params: SampleFetchParams\): Promise<Item>/);
-  assert.match(renderContracts(modules, 'swift'), /CallerFunction\("version"\)/);
-  assert.match(renderContracts(modules, 'kotlin'), /CallerFunction<String>/);
+  assert.match(renderContracts(modules, 'swift'), /\bFunction\("version"\)/);
+  assert.match(renderContracts(modules, 'kotlin'), /\bFunction<String>/);
   assert.equal(createManifest(modules).services[0].methods.find(m => m.name === 'version')?.synchronous, true);
 });
 
@@ -591,7 +591,7 @@ test('binaryCodec is enabled by default for Swift, Dart and Kotlin and can be di
 test('cpp header compiles, interns DTO fields and hashes the projected wire layout', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nrpc-cpp-'));
   try {
-    const source = fixture.replace('clear():', 'version(): string; clear():')
+    const source = fixture.replace('clear():', 'version(): string; sum(a: number, b: number): number; clear():')
       .replace('note?: string;', 'note?: string;\n/** @platforms ios */\n title: string;');
     fs.writeFileSync(path.join(dir, 'service.ts'), source);
     const config = path.join(dir, 'config.json');

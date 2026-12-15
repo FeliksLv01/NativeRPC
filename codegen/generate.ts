@@ -1,3 +1,4 @@
+import { parseNative } from './native.ts';
 import { cppSchema, typescriptLayout } from './cpp.ts';
 import type { CodegenConfig, ContractModule, ContractMethod, ContractField, ContractType, Documentation, Language, Platform } from './types.ts';
 import fs from 'node:fs';
@@ -18,7 +19,8 @@ export function createManifest(modules: ContractModule[]) {
 const require = createRequire(import.meta.url);
 // Pinned ts-gyb parser model extended with NativeRPC Dart, Swift, and Kotlin renderers.
 const { parseTypeJSDocTags } = require('ts-gyb/dist/parser/utils.js') as typeof import('ts-gyb/dist/parser/utils.js');
-const { Parser } = require('ts-gyb/dist/parser/Parser.js') as typeof import('ts-gyb/dist/parser/Parser.js');
+const { ValueParser } = require('ts-gyb/dist/parser/ValueParser.js') as typeof import('ts-gyb/dist/parser/ValueParser.js');
+const { ParserLogger } = require('ts-gyb/dist/logger/ParserLogger.js') as typeof import('ts-gyb/dist/logger/ParserLogger.js');
 
 interface DocumentationView { documentation: { text: string }[]; hasDocumentation: boolean }
 interface FieldView extends DocumentationView {
@@ -49,7 +51,68 @@ const validateName = (value: unknown): string => {
 };
 const upper = (value: string) => value[0].toUpperCase() + value.slice(1);
 
+// ts-gyb uses its own TypeScript version. Keep syntax nodes and the checker from the
+// same compiler, and use its value parser for DTOs and results only.
+function parseServices(files: string[]): ContractModule[] {
+  const compiler = createRequire(require.resolve('ts-gyb/dist/parser/ValueParser.js'))('typescript') as typeof ts;
+  const program = compiler.createProgram(files, { strict: true, target: compiler.ScriptTarget.ES2020, types: [] });
+  const checker = program.getTypeChecker();
+  const gybChecker = checker as unknown as ConstructorParameters<typeof ValueParser>[0];
+  const parser = new ValueParser(gybChecker, new Set(), new ParserLogger(gybChecker), false);
+  const modules: ContractModule[] = [];
+  for (const file of program.getRootFileNames()) {
+    for (const node of program.getSourceFile(file)!.statements) {
+      if (!compiler.isInterfaceDeclaration(node)) continue;
+      const symbol = checker.getSymbolAtLocation(node.name);
+      const tags = parseTypeJSDocTags(symbol as unknown as Parameters<typeof parseTypeJSDocTags>[0]);
+      if (!tags.shouldExport) continue;
+      const name = tags.overrideName ?? node.name.text;
+      const methods: ContractMethod[] = [];
+      for (const method of node.members) {
+        if (!compiler.isMethodSignature(method)) throw Error(`Service ${name} must contain methods only`);
+        const id = method.name.getText();
+        if (methods.some(m => m.name === id)) throw Error(`Duplicate method ${name}.${id}`);
+        const args = method.parameters;
+        if (args.length > 8 || args.some(p => p.questionToken || p.dotDotDotToken || !p.type)) {
+          throw Error(`Expected up to 8 required parameters on ${name}.${id}`);
+        }
+        const [result, isAsync] = parser.parseFunctionReturnType(method as unknown as Parameters<typeof parser.parseFunctionReturnType>[0]);
+        const first = args[0]?.type;
+        let parameters: ContractField[] = [];
+        let positional = false;
+        if (args.length === 1 && first && (compiler.isTypeReferenceNode(first) || compiler.isTypeLiteralNode(first))) {
+          const dto = compiler.isTypeLiteralNode(first) ? first : checker.getTypeFromTypeNode(first).getSymbol()?.declarations?.[0];
+          if (!dto || !(compiler.isInterfaceDeclaration(dto) || compiler.isTypeLiteralNode(dto)) || !dto.members.length) {
+            throw Error(`Expected a nonempty DTO on ${name}.${id}`);
+          }
+          parameters = dto.members.map(member => {
+            const field = parser.fieldFromTypeElement(member as unknown as Parameters<typeof parser.fieldFromTypeElement>[0]);
+            if (!field) throw Error(`Invalid DTO field ${member.getText()}`);
+            return field as unknown as ContractField;
+          });
+        } else if (args.length) {
+          positional = true;
+          parameters = args.map(arg => {
+            const value = arg.type!.getText();
+            if (!compiler.isIdentifier(arg.name) || (value !== 'number' && value !== 'string' && value !== 'boolean')) {
+              throw Error(`Unsupported positional parameter ${arg.getText()} on ${name}.${id}`);
+            }
+            return { name: validateName(arg.name.text), type: { kind: 'basicType', value } };
+          });
+        }
+        methods.push({ name: id, parameters, positional, returnType: result as ContractType | null, isAsync, platforms: allPlatforms });
+      }
+      modules.push({ name, members: [], methods, customTags: tags.customTags, platforms: allPlatforms });
+    }
+  }
+  return modules;
+}
+
 export function parseContracts(files: string[]): ContractModule[] {
+  if (files.some(file => /\.(kt|swift)$/.test(file))) {
+    if (files.some(file => !/\.(kt|swift)$/.test(file))) throw Error('Use separate configurations for TypeScript and native sources');
+    return parseNative(files);
+  }
   const program = ts.createProgram(files, { strict: true, target: ts.ScriptTarget.ES2020, noEmit: true, types: [] });
   const methodDeclarations = new Map<string, Map<string, { platforms: Platform[]; paramsName: string | null | undefined; iosExecution?: 'main' | 'background'; androidExecution?: 'main' | 'background' }>>();
   const platforms = readPlatforms;
@@ -118,7 +181,7 @@ export function parseContracts(files: string[]): ContractModule[] {
     };
     visit(sourceFile);
   }
-  const modules = new Parser(files, new Set(), false, undefined, path.join(directory, 'parser-tsconfig.json')).parse() as unknown as ContractModule[];
+  const modules = parseServices(files);
   if (!modules.length) throw Error('No @shouldExport service interfaces found');
   for (const module of modules) {
     for (const method of module.methods) {
@@ -159,7 +222,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   function type(value: ContractType | null): string {
     if (value == null) return (language === 'dart' || language === 'typescript') ? 'void' : language === 'swift' ? 'Void' : 'Unit';
     switch (value.kind) {
-      case 'basicType': return primitives[scalarLanguage][value.value];
+      case 'basicType': return language === 'dart' && value.wire ? 'int' : primitives[scalarLanguage][value.value];
       case 'optionalType': return language === 'typescript' ? `${type(value.wrappedType)} | null` : `${type(value.wrappedType)}?`;
       case 'arrayType': {
         const item = type(value.elementType);
@@ -185,7 +248,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   function decode(value: ContractType | null, expression: string): string {
     if (value == null) return '';
     if (value.kind === 'optionalType') return `${expression} == null ? null : ${decode(value.wrappedType, expression)}`;
-    if (value.kind === 'basicType' && value.value === 'number') return `nativeRPCValue<num>(${expression}).toDouble()`;
+    if (value.kind === 'basicType' && value.value === 'number' && !value.wire) return `nativeRPCValue<num>(${expression}).toDouble()`;
     if (value.kind === 'interfaceType') return `${type(value)}.fromJson(nativeRPCObject(${expression}))`;
     if (value.kind === 'enumType') return `${type(value)}.fromValue(nativeRPCValue<String>(${expression}))`;
     if (value.kind === 'arrayType') return `nativeRPCValue<List<Object?>>(${expression}).map((item) => ${decode(value.elementType, 'item')}).toList()`;
@@ -203,6 +266,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
     if (value == null) return '';
     if (value.kind === 'optionalType') return `${readerExpr}.readOptional((r) => ${binaryDecodeDart(value.wrappedType, 'r')})`;
     if (value.kind === 'basicType') {
+      if (value.wire) return `${readerExpr}.read${upper(value.wire)}()`;
       if (value.value === 'number') return `${readerExpr}.readDouble()`;
       if (value.value === 'boolean') return `${readerExpr}.readBool()`;
       return `${readerExpr}.readString()`;
@@ -222,6 +286,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
       return `${writerExpr}.writeOptional(${expr}, (v, w) => ${binaryEncodeDart(value.wrappedType, 'v', 'w')})`;
     }
     if (value.kind === 'basicType') {
+      if (value.wire) return `${writerExpr}.write${upper(value.wire)}(${expr})`;
       if (value.value === 'number') return `${writerExpr}.writeDouble(${expr})`;
       if (value.value === 'boolean') return `${writerExpr}.writeBool(${expr})`;
       return `${writerExpr}.writeString(${expr})`;
@@ -314,10 +379,28 @@ export function renderContracts(modules: ContractModule[], language: Language, k
       if (['arrayType', 'enumType'].includes(method.returnType?.kind ?? '')) throw Error('Direct array/enum results are unsupported by the current Android DSL; wrap in a DTO');
       if (method.returnType?.kind === 'optionalType') throw Error('Nullable method results are unsupported by the current Android DSL');
 
-      const params = method.parameters.length ? method.paramsName ?? `${module.name}${upper(method.name)}Params` : null;
+      const params = !method.positional && method.parameters.length ? method.paramsName ?? `${module.name}${upper(method.name)}Params` : null;
       if (params) registerModel(params, method.parameters, method.paramsDocumentation);
       const resultType = type(method.returnType);
+      const positional = (method.positional ? method.parameters : []).map(field => {
+        // A positional argument can be renamed locally without changing its wire representation.
+        let name = validateName(field.name);
+        if (['bytes', 'ffi', 'result', 'implementation', 'backgroundImplementation'].includes(name)) {
+          do { name += '_'; } while (method.parameters.some(other => other.name === name));
+        }
+        return { ...field, name };
+      });
+      const args = positional.map(field => field.name).join(', ');
+      const signature = positional.map(({ name, type: value }) => language === 'dart'
+        ? type(value) + ' ' + name : name + ': ' + type(value)).join(', ');
+      const binaryArgs = language === 'dart' && binaryCodec && positional.length
+        ? '(NativeRPCBinaryWriter()' + positional.map(field => binaryEncodeDart(field.type, field.name, '.')).join('') + ').toBytes()'
+        : undefined;
       return {
+        positional: method.positional, signature, args, binaryArgs,
+        positionalResultCodec: language === 'kotlin' && binaryCodec && method.positional && method.returnType?.kind === 'interfaceType'
+          ? kotlinCodec(method.returnType) : undefined,
+        swiftArgs: positional.map(field => '_ ' + field.name + ': ' + type(field.type)).join(', '),
         layout: options.cppLayouts ? typescriptLayout(method) : undefined,
         sync: !method.isAsync, name: method.name, ...docs(method.documentationMetadata, method.platforms), params, hasParams: !!params, resultType, isVoid: !method.returnType,
         decode: decode(method.returnType, 'result'),
@@ -346,7 +429,7 @@ export function renderContracts(modules: ContractModule[], language: Language, k
   const activeServices = services.filter(service => service.methods.length || service.events.length);
   const rendered = Mustache.render(template, { models: [...models.values()], services: activeServices, kotlinPackage,
     cppLayouts: options.cppLayouts, hasPlatformFields, publicSwift: options.swiftAccess === 'public', access: options.swiftAccess === 'public' ? 'public ' : '',
-    binaryCodec,
+    binaryCodec, hasBinaryModels: binaryCodec && [...models.values()].some(model => !model.enum),
     hasAndroidExecution: activeServices.some(service => service.methods.some(method => method.androidDispatcher)),
     hasPlatformGuards: hasPlatformFields || activeServices.some(service => [...service.methods, ...service.events].some(method => method.platformGuard)),
   }).replace(/[ \t]+$/gm, '');
@@ -360,6 +443,9 @@ export function generate(configPath: string, check = false, options: { formatDar
   const base = path.dirname(configPath);
   const files = config.source.map(f => path.resolve(base, f));
   const modules = parseContracts(files);
+  if (files.some(file => /\.(kt|swift)$/.test(file)) && (config.targets.swift || config.targets.kotlin)) {
+    throw Error('Native sources generate client targets only');
+  }
   const serviceNames = new Set(modules.filter(module => module.customTags.rpcKind !== 'events').map(module => module.customTags.serviceName));
   const outputs = Object.entries(config.targets).flatMap(([language, configured]) => {
     if (!['dart', 'swift', 'kotlin', 'typescript', 'cpp'].includes(language)) throw Error(`Unsupported target: ${language}`);
@@ -385,6 +471,7 @@ export function generate(configPath: string, check = false, options: { formatDar
   const manifest = { language: 'manifest', file: path.resolve(base, config.manifest ?? 'build/native-rpc.manifest.json'),
     content: `${JSON.stringify(createManifest(modules), null, 2)}\n` };
   if (outputs.some(output => output.file === manifest.file)) throw Error('Duplicate output paths');
+  if ([...outputs, manifest].some(output => files.includes(output.file))) throw Error('Output would overwrite input');
   if (!check) outputs.push(manifest);
   if (new Set(outputs.map(output => output.file)).size !== outputs.length) throw Error('Duplicate output paths');
   for (const output of outputs) {

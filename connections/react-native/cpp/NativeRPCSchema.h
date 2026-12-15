@@ -7,7 +7,7 @@
 #include <unordered_map>
 
 namespace nativerpc {
-enum class TypeKind { Void, Bool, Int32, Int64, Double, String, Bytes, Array, Optional, Enum, Object };
+enum class TypeKind { Void, Bool, Int32, Int64, Double, String, Bytes, Array, Optional, Enum, Object, Arguments };
 struct TypeDesc;
 struct FieldDesc { const char *name; const TypeDesc *type; };
 struct ObjectDesc { const FieldDesc *fields; size_t count; };

@@ -1,14 +1,16 @@
 import type { ContractMethod, ContractModule, ContractType, Platform } from './types.ts';
 
-type Shape = ['Void' | 'String' | 'Double' | 'Bool'] | ['Array' | 'Optional', Shape]
-  | ['Enum', string[]] | ['Object', [string, Shape][]];
+type Shape = ['Void' | 'Int32' | 'String' | 'Double' | 'Bool'] | ['Array' | 'Optional', Shape]
+  | ['Enum', string[]] | ['Object' | 'Arguments', [string, Shape][]];
 
 const primitiveKinds = { number: 'Double', string: 'String', boolean: 'Bool' } as const;
 
 function shape(type: ContractType | null, platform: Platform): Shape {
   if (!type) return ['Void'];
   switch (type.kind) {
-    case 'basicType': return [primitiveKinds[type.value]];
+    case 'basicType':
+      if (type.wire === 'int64') throw Error('Int64 requires BigInt on JSI. Use a JSON client or a string instead.');
+      return [type.wire === 'int32' ? 'Int32' : primitiveKinds[type.value]];
     case 'optionalType': return ['Optional', shape(type.wrappedType, platform)];
     case 'arrayType': return ['Array', shape(type.elementType, platform)];
     case 'interfaceType': return ['Object', type.members.filter(f => !f.platforms || f.platforms.includes(platform))
@@ -29,7 +31,9 @@ function literal(value: string) {
 }
 
 function methodLayout(method: ContractMethod, platform: Platform) {
-  const params = shape(method.parameters.length ? {kind: 'interfaceType', members: method.parameters} : null, platform);
+  const params: Shape = method.positional
+    ? ['Arguments', method.parameters.map((p): [string, Shape] => [p.name, shape(p.type, platform)])]
+    : shape(method.parameters.length ? {kind: 'interfaceType', members: method.parameters} : null, platform);
   const result = shape(method.returnType, platform);
   let hash = 0xcbf29ce484222325n;
   for (const byte of Buffer.from(JSON.stringify(['nrpc-binary-v1', !method.isAsync, params, result]))) {
@@ -64,7 +68,7 @@ export function cppSchema(modules: ContractModule[], platform: Platform) {
         enums.push(`{literals.data() + ${start}, ${value[1].length}}`);
         break;
       }
-      case 'Object': {
+      case 'Arguments': case 'Object': {
         const members = value[1].map(([name, member]) => `{"${name}", &types[${intern(member)}]}`);
         descriptor += `, nullptr, &objects[${objects.length}]`;
         objects.push(members.length ? `{fields.data() + ${fields.length}, ${members.length}}` : '{nullptr, 0}');

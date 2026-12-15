@@ -27,7 +27,7 @@ export interface ContractEnumField extends Metadata {
 }
 
 export type ContractType =
-  | { kind: 'basicType'; value: 'string' | 'number' | 'boolean' }
+  | { kind: 'basicType'; value: 'string' | 'number' | 'boolean'; wire?: 'int32' | 'int64' }
   | { kind: 'optionalType'; wrappedType: ContractType }
   | { kind: 'arrayType'; elementType: ContractType }
   | ({ kind: 'interfaceType'; name?: string; members: ContractField[] } & Metadata)
@@ -38,6 +38,7 @@ export interface ContractMethod extends Metadata {
   iosExecution?: 'main' | 'background';
   androidExecution?: 'main' | 'background';
   name: string;
+  positional?: boolean;
   parameters: ContractField[];
   returnType: ContractType | null;
   isAsync: boolean;
@@ -60,7 +61,9 @@ export type DocumentedNode = ts.Node & {
 };
 
 export interface Schema {
-  kind?: 'void' | 'string' | 'number' | 'boolean' | 'array';
+  kind?: 'void' | 'string' | 'number' | 'boolean' | 'array' | 'tuple';
+  elements?: Array<{ name: string; type: Schema }>;
+  wire?: 'int32' | 'int64';
   $ref?: string;
   nullable?: boolean;
   items?: Schema;

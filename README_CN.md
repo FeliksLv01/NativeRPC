@@ -7,14 +7,14 @@ NativeRPC 是一个**协议优先、SDK 隔离的高性能跨端 RPC 框架**，
 - **协议优先 + 高性能二进制快路径**：语言无关的简化 JSON-RPC 2.0 协议（全连接单次 JSON 解析），并内置零依赖的**位置二进制 Codec**（Positional Binary），完整经过 `NativeRPCStub`、拦截器与服务生命周期
 - **原生 SDK 独立**：iOS（`NativeRPCKit`）与 Android（`com.nativerpc`）零 Flutter/RN 运行时依赖
 - **编译期服务自动注册**：
-  - **iOS**：`@RPCServiceRegister("serviceName")` Swift Macro（Member + Peer）+ `NativeRPCServiceCenter.shared.autoScan()` Mach-O 段扫描
-  - **Android**：`@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP 处理器自动生成 `NativeRPCGeneratedServiceRegistry.registerAll()`
+  - **iOS**：`@RPCServiceRegister` Swift Macro+ `NativeRPCServiceCenter.shared.autoScan()` Mach-O 段扫描
+  - **Android**：`@RPCServiceRegister` + `@RPCServiceRegistryRoot` KSP 处理器自动生成 `NativeRPCGeneratedServiceRegistry.registerAll()`
 - **可插拔连接层**：
   - **[Flutter](connections/flutter/native_rpc_flutter/README.md)**（`native_rpc_flutter`）：内置 `dart:ffi` + 位置二进制快路径（iOS SwiftPM 与 Android JNI/CMake 共用 6 个固定 C ABI 符号，支持同步/异步调用），无 FFI 符号时自动回退至 `BasicMessageChannel<String?>`（`native_rpc`），支持引用计数事件流、`waitForUser` 及 Android 权限与 ActivityResult 适配
   - **[React Native](connections/react-native/README.md)**（`@nativerpc/react-native`）：New Architecture TurboModule，支持同步调用、异步调用、页面级事件订阅、RN/FFI 统一 Scope，以及可选的单通道 **C++ JSI 二进制桥**（`__nativeRPCBinary`，带方法级 64-bit FNV-1a 布局指纹校验与自动 JSON 回退）
   - **WebView**（`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`）：直连 `WKWebView` 与 Android `WebView`，支持 iframe `frameId` 路由
   - **自定义连接**：继承 `NativeRPCConnection` 即可接入 WebSocket 或自定义通道
-- **声明式 DSL 与严格并发**：iOS 全面支持 Swift 6 严格并发（默认 `@MainActor` + `BackgroundAsyncFunction` + `CallerFunction`），Android 支持 Kotlin 协程与 `kotlinx.serialization`
+- **声明式 DSL 与严格并发**：iOS 全面支持 Swift 6 严格并发（`Function` 在调用线程同步执行，`AsyncFunction` 默认使用 `@MainActor`），Android 支持 Kotlin 协程与 `kotlinx.serialization`
 - **统一契约代码生成**（`nativerpc-codegen`）：从单一 TypeScript 契约生成 Dart、Swift、Kotlin、TypeScript 以及可选 C++17 Schema 描述符（`cpp`）与 JSON manifest（Dart/Swift/Kotlin 默认开启 `binaryCodec`）
 
 ## 安装与集成
@@ -119,33 +119,30 @@ pnpm --filter web-counter build
 
 ## 快速上手
 
+在 `@RPCServiceRegister("counter")` 中声明服务标识。注册表将标识关联到 Swift 服务类型或 Kotlin 工厂，无需提前创建服务实例。修改类名不会改变 RPC 路径。
+
+**迁移已有服务时，请检查所有 `Function`。** 它现在允许从 RN 和 Flutter FFI 的调用线程同步执行。处理函数应短小、线程安全。UI 操作和依赖主线程的状态改用 `AsyncFunction`，耗时工作应异步调度。旧的 `CallerFunction` 仍可用。Swift 同步闭包为 `@Sendable`。
+
+位置参数按声明顺序传数组，跨平台可用 0 到 8 个参数。单个 DTO 仍然传对象。基础类型自动匹配二进制编解码器，Swift `Int32` / `Int` 对应 Kotlin `Int`，`Int64` 对应 `Long`。复杂二进制 DTO 建议用合约生成。RN 使用 `openNativeRPC(viewTag, ['counter'])` 后可直接调用 `client.callSync<number>('counter.sum', [2, 3])`。Flutter 普通调用返回 Future，同步调用需要 FFI，开启二进制生成后的同步合约会提供 `xxxSync()`。
+
 ### 1. iOS 服务定义（Swift + Macro）
 
 ```swift
 import NativeRPCKit
 
-struct AddParams: Codable, Sendable {
-    let value: Int
-}
-
 @RPCServiceRegister("counter")
 final class CounterService: NativeRPCService {
     private var count = 0
 
-    @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        Function("increment") { () -> Int in
+    override func definition() -> ServiceDefinition {
+        Function("getVersion") { "1" }
+        Function("sum") { (a: Int32, b: Int32) in Int64(a) + Int64(b) }
+
+        AsyncFunction("increment") {
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count
         }
-
-        AsyncFunction("add") { (params: AddParams) async throws -> Int in
-            self.count += params.value
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-
         Events("countChanged")
     }
 }
@@ -159,29 +156,22 @@ NativeRPCServiceCenter.shared.autoScan()
 ```kotlin
 package com.example.app
 
-import com.nativerpc.core.NativeRPCContext
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.core.RPCServiceRegister
 import com.nativerpc.core.RPCServiceRegistryRoot
 import com.nativerpc.dsl.serviceDefinition
 import com.nativerpc.generated.NativeRPCGeneratedServiceRegistry
-import kotlinx.serialization.Serializable
-
-@Serializable
-data class AddParams(val value: Int)
 
 @RPCServiceRegister("counter")
 class CounterService : NativeRPCService() {
     private var count = 0
 
     override fun definition() = serviceDefinition {
-        Function<Int>("increment") {
+        Function("getVersion") { "1" }
+        Function("sum") { a: Int, b: Int -> a.toLong() + b }
+
+        AsyncFunction("increment") {
             count++
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-        AsyncFunction<AddParams, Int>("add") { params ->
-            count += params.value
             emit("countChanged", mapOf("count" to count))
             count
         }
@@ -202,6 +192,7 @@ class AppRegistry {
 ```dart
 import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
+final sum = await NativeRPC.call<int>('counter.sum', [2, 3]);
 final next = await NativeRPC.call<int>('counter.increment');
 
 final sub = NativeRPCClient.shared.events('counter.countChanged').listen((data) {
@@ -231,6 +222,8 @@ pnpm run build
 node bin/native-rpc-codegen.js generate --config examples/config.json
 node bin/native-rpc-codegen.js check --config examples/config.json
 ```
+
+已有原生服务时，可以直接用 [Swift 和 Kotlin 示例配置](codegen/examples/native/config.json) 生成客户端并检查双端签名。TypeScript 契约也支持 `sum(a: number, b: number): number` 这样的同步位置参数方法。
 
 完整契约语法与 CLI 参数见 [codegen/README.md](codegen/README.md) 与 [codegen/README.zh-CN.md](codegen/README.zh-CN.md)。
 

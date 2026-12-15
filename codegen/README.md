@@ -25,6 +25,44 @@ node bin/native-rpc-codegen.js check --config examples/config.json
 node bin/native-rpc-codegen.js scan --config examples/config.json
 ```
 
+## Generate clients from native services
+
+For a service already implemented in Swift or Kotlin, list its source files in `source`. See [the native example](examples/native/config.json).
+
+```bash
+node bin/native-rpc-codegen.js generate --config examples/native/config.json
+node bin/native-rpc-codegen.js check --config examples/native/config.json
+```
+
+```swift
+@RPCServiceRegister("math")
+final class MathService: NativeRPCService {
+    override func definition() -> ServiceDefinition {
+        Function("sum") { (a: Int32, b: Int32) in a + b }
+    }
+}
+```
+
+```kotlin
+@RPCServiceRegister("math")
+class MathService : NativeRPCService() {
+    override fun definition() = serviceDefinition {
+        Function("sum") { a: Int, b: Int -> a + b }
+    }
+}
+```
+
+In React Native, prewarm the service with `openNativeRPC(viewTag, ['math'])` and call `new MathRPCService(client).sum(2, 3)`. In Flutter use `MathRPCService.sumSync(2, 3)` with FFI or `await MathRPCService.sum(2, 3)` for async dispatch. Synchronous calls run the handler on the calling thread. Service creation may require the main thread. Use `AsyncFunction` for UI work.
+
+- Native input generates Dart, TypeScript, optional C++ descriptors and a manifest. The parser reads the service identifier from the string literal in `@RPCServiceRegister("math")` and the methods from direct DSL entries in `definition()`. Renaming the class preserves the RPC paths. A single platform produces guarded clients. With both platforms present the services, methods, argument names and order, types, integer widths and sync flags must agree.
+- Use up to eight required scalar arguments and a scalar or `Void` / `Unit` result. Supported scalars are strings, booleans, `Double`, 32-bit `Int` / `Int32` and 64-bit `Int64` / `Long`. Stay within the JavaScript safe integer range for JSON clients. The `cpp` target rejects 64-bit integers.
+- The syntax tree parser infers simple literals, parameter references and simple arithmetic between parameters of the same type. Declare other results explicitly, e.g. Swift `Function("read") { () -> Int in store.read() }` or Kotlin `Function<Int>("read") { store.read() }`. Lifecycle hooks and constants do not produce client methods.
+- Use a separate TypeScript contract for DTOs, events, platform differences or custom bindings.
+
+### Positional arguments in TypeScript contracts
+
+A service method such as `sum(a: number, b: number): number` generates native `Function` bindings. `echo(text: string): Promise<string>` generates `AsyncFunction` bindings. Use one to eight required `number`, `boolean` or `string` parameters. TypeScript `number` maps to `Double`. Arguments travel in declaration order as a JSON array or sequential binary values. Manifest parameters use `tuple` and `@example` takes a JSON array. Single DTO arguments retain their object representation.
+
 ## Configuration (`config.json`)
 
 ```json

@@ -3,7 +3,7 @@ package {{kotlinPackage}}
 
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.dsl.ServiceDefinitionBuilder
-import com.nativerpc.dsl.ServiceDefinitionContainer
+import com.nativerpc.dsl.ServiceDefinition
 import com.nativerpc.dsl.serviceDefinition
 import com.nativerpc.dsl.NativeRPCSerialization
 {{#binaryCodec}}import com.nativerpc.dsl.NativeRPCBinaryCodec
@@ -66,24 +66,24 @@ enum class {{name}}(val value: String) {
 {{#methods}}{{#hasDocumentation}}    /**
 {{#documentation}}     * {{{text}}}
 {{/documentation}}     */
-{{/hasDocumentation}}    {{^sync}}suspend {{/sync}}fun {{name}}({{#hasParams}}params: {{params}}{{/hasParams}}): {{{resultType}}}
+{{/hasDocumentation}}    {{^sync}}suspend {{/sync}}fun {{name}}({{#hasParams}}params: {{params}}{{/hasParams}}{{{signature}}}): {{{resultType}}}
 {{/methods}}}
 
 /** Binds a strongly typed implementation to the NativeRPC Kotlin DSL. */
 object {{name}}RPCBinding {
-    fun definition(implementation: {{name}}RPCDefinition): ServiceDefinitionContainer = serviceDefinition {
+    fun definition(implementation: {{name}}RPCDefinition): ServiceDefinition = serviceDefinition {
         install(this, implementation)
     }
 
     fun install(builder: ServiceDefinitionBuilder, implementation: {{name}}RPCDefinition) = with(builder) {
-{{#methods}}        {{#sync}}CallerFunction{{/sync}}{{^sync}}AsyncFunction{{/sync}}<{{#hasParams}}{{params}}, {{/hasParams}}{{{resultType}}}>("{{name}}", {{#hasParams}}paramsSerializer = serializer<{{params}}>(), {{/hasParams}}resultSerializer = serializer<{{{resultType}}}>(){{#binaryCodec}},
+{{#methods}}        {{#sync}}Function{{/sync}}{{^sync}}AsyncFunction{{/sync}}{{#positional}}("{{name}}"{{#positionalResultCodec}}, binaryResultCodec = {{{positionalResultCodec}}}{{/positionalResultCodec}}) { {{{signature}}} ->{{/positional}}{{^positional}}<{{#hasParams}}{{params}}, {{/hasParams}}{{{resultType}}}>("{{name}}", {{#hasParams}}paramsSerializer = serializer<{{params}}>(), {{/hasParams}}resultSerializer = serializer<{{{resultType}}}>(){{#binaryCodec}},
             binaryParamsCodec = {{#hasParams}}{{params}}.BINARY_CODEC{{/hasParams}}{{^hasParams}}NativeRPCBinaryCodec.UNIT{{/hasParams}},
             binaryResultCodec = {{{resultCodec}}},
-        {{/binaryCodec}}) { {{#hasParams}}params ->{{/hasParams}}
+        {{/binaryCodec}}) { {{#hasParams}}params ->{{/hasParams}}{{/positional}}
 {{#androidDispatcher}}            withContext(Dispatchers.{{androidDispatcher}}) {
-                implementation.{{name}}({{#hasParams}}params{{/hasParams}})
+                implementation.{{name}}({{#hasParams}}params{{/hasParams}}{{{args}}})
             }
-{{/androidDispatcher}}{{^androidDispatcher}}            implementation.{{name}}({{#hasParams}}params{{/hasParams}})
+{{/androidDispatcher}}{{^androidDispatcher}}            implementation.{{name}}({{#hasParams}}params{{/hasParams}}{{{args}}})
 {{/androidDispatcher}}        }
 {{/methods}}{{#events}}        Events("{{name}}")
 {{/events}}    }

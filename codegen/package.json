@@ -1,7 +1,7 @@
 {
   "name": "nativerpc-codegen",
   "version": "2.0.0",
-  "description": "TypeScript contract code generator for NativeRPC (Dart, Swift, Kotlin)",
+  "description": "NativeRPC code generation from TypeScript contracts and Swift or Kotlin services",
   "type": "module",
   "scripts": {
     "generate": "node --experimental-strip-types generate.ts",
@@ -13,6 +13,9 @@
     "prepack": "npm run typecheck && npm run build"
   },
   "dependencies": {
+    "@ast-grep/lang-kotlin": "0.0.8",
+    "@ast-grep/lang-swift": "0.0.9",
+    "@ast-grep/napi": "0.51.4",
     "mustache": "4.2.0",
     "ts-gyb": "0.12.3",
     "typescript": "5.6.3"
@@ -31,7 +34,9 @@
   "files": [
     "bin/",
     "dist/",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md",
+    "examples/native/"
   ],
   "keywords": [
     "nativerpc",

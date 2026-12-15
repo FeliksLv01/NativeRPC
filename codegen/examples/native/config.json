@@ -1,0 +1,9 @@
+{
+  "source": ["./MathService.swift", "./MathService.kt"],
+  "manifest": "../generated/math.manifest.json",
+  "targets": {
+    "typescript": "../generated/math_rpc.ts",
+    "dart": "../generated/math_rpc.dart",
+    "cpp": "../generated/NativeRPCSchema.generated.hpp"
+  }
+}

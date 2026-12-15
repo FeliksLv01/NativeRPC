@@ -7,14 +7,14 @@ NativeRPC is a **protocol-first, SDK-isolated RPC framework** with standalone na
 - **Protocol-First & High-Performance Binary Fast-Path**: Simplified JSON-RPC 2.0 wire protocol (single-pass JSON parsing across all connections) paired with a zero-dependency **Positional Binary Codec** routed through the same `NativeRPCStub`, interceptors, and service lifecycle
 - **Standalone Native SDKs**: iOS (`NativeRPCKit`) and Android (`com.nativerpc`) have zero Flutter/RN runtime dependencies
 - **Compile-Time Service Auto-Registration**:
-  - **iOS**: `@RPCServiceRegister("serviceName")` Swift Macro (Member + Peer macro) + Mach-O section scanning via `NativeRPCServiceCenter.shared.autoScan()`
-  - **Android**: `@RPCServiceRegister("serviceName")` + `@RPCServiceRegistryRoot` KSP processor generating `NativeRPCGeneratedServiceRegistry.registerAll()`
+  - **iOS**: `@RPCServiceRegister` Swift Macro + Mach-O section scanning via `NativeRPCServiceCenter.shared.autoScan()`
+  - **Android**: `@RPCServiceRegister` + `@RPCServiceRegistryRoot` KSP processor generating `NativeRPCGeneratedServiceRegistry.registerAll()`
 - **Pluggable Connections**:
   - **[Flutter](connections/flutter/native_rpc_flutter/README.md)** (`native_rpc_flutter`): `dart:ffi` + Positional Binary fast-path (sync & async via 6 fixed C ABI symbols on iOS SwiftPM and Android JNI/CMake) with automatic fallback to `BasicMessageChannel<String?>` (`native_rpc`), ref-counted event streams, `waitForUser`, and Android `NativeRPCHost`
   - **[React Native](connections/react-native/README.md)** (`@nativerpc/react-native`): New Architecture TurboModule with caller-thread sync methods, async RPC, scoped events, unified RN/FFI scope, and an optional single-channel **C++ JSI binary bridge** (`__nativeRPCBinary`) with per-method FNV-1a layout hash verification
   - **WebView** (`@nativerpc/web` + `WebViewNativeRPCConnection` / `WebViewNativeRPCBridge`): Direct JSON-RPC bridge for `WKWebView` and Android `WebView` with iframe `frameId` routing
   - **Custom**: Subclass `NativeRPCConnection` for WebSocket, IPC, or in-memory testing
-- **Declarative DSL & Strict Concurrency**: Expo Modules-style DSL with Swift 6 strict concurrency (`@MainActor` by default + `BackgroundAsyncFunction` + `CallerFunction`) and Kotlin coroutines + `kotlinx.serialization`
+- **Declarative DSL & Strict Concurrency**: NativeRPC service DSL with Swift 6 strict concurrency (inline `Function`, `@MainActor` by default for `AsyncFunction`) and Kotlin coroutines + `kotlinx.serialization`
 - **Unified Contract Codegen** (`nativerpc-codegen`): Generate strongly typed Dart, Swift, Kotlin, TypeScript, and optional C++17 schema descriptors (`cpp`) plus JSON manifest from a single TypeScript schema (`binaryCodec` enabled by default for Dart/Swift/Kotlin)
 
 ## Installation & Integration
@@ -130,33 +130,30 @@ NativeRPC uses a simplified JSON-RPC 2.0 wire format (without the `jsonrpc` fiel
 
 ## Quick Start
 
+Declare the service identifier once with `@RPCServiceRegister("counter")`. The registry maps this identifier to the Swift type or Kotlin factory before any service instance is created. Renaming the class leaves RPC paths unchanged.
+
+**Review existing `Function` handlers when upgrading.** They now allow synchronous entry from RN and Flutter FFI on the calling thread. Keep them short and thread-safe. Move UI access and main-thread state to `AsyncFunction` and schedule expensive work asynchronously. Swift synchronous closures are `@Sendable`. The old `CallerFunction` spelling remains available.
+
+Pass positional arguments as an array in declaration order (0–8 across both platforms), or pass a single DTO as an object. Built-in binary codecs match Swift `Int32` / `Int` to Kotlin `Int` and `Int64` to `Long`. Use schema generation for complex binary DTOs. In RN, open with `openNativeRPC(viewTag, ['counter'])` and call `client.callSync<number>('counter.sum', [2, 3])`. Flutter channel calls return a Future. For synchronous Flutter calls use FFI and the generated `xxxSync()` method for a synchronous contract with binary codecs enabled.
+
 ### 1. Define a Service on iOS (Swift + Macro)
 
 ```swift
 import NativeRPCKit
 
-struct AddParams: Codable, Sendable {
-    let value: Int
-}
-
 @RPCServiceRegister("counter")
 final class CounterService: NativeRPCService {
     private var count = 0
 
-    @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        Function("increment") { () -> Int in
+    override func definition() -> ServiceDefinition {
+        Function("getVersion") { "1" }
+        Function("sum") { (a: Int32, b: Int32) in Int64(a) + Int64(b) }
+
+        AsyncFunction("increment") {
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count
         }
-
-        AsyncFunction("add") { (params: AddParams) async throws -> Int in
-            self.count += params.value
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-
         Events("countChanged")
     }
 }
@@ -170,29 +167,22 @@ NativeRPCServiceCenter.shared.autoScan()
 ```kotlin
 package com.example.app
 
-import com.nativerpc.core.NativeRPCContext
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.core.RPCServiceRegister
 import com.nativerpc.core.RPCServiceRegistryRoot
 import com.nativerpc.dsl.serviceDefinition
 import com.nativerpc.generated.NativeRPCGeneratedServiceRegistry
-import kotlinx.serialization.Serializable
-
-@Serializable
-data class AddParams(val value: Int)
 
 @RPCServiceRegister("counter")
 class CounterService : NativeRPCService() {
     private var count = 0
 
     override fun definition() = serviceDefinition {
-        Function<Int>("increment") {
+        Function("getVersion") { "1" }
+        Function("sum") { a: Int, b: Int -> a.toLong() + b }
+
+        AsyncFunction("increment") {
             count++
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-        AsyncFunction<AddParams, Int>("add") { params ->
-            count += params.value
             emit("countChanged", mapOf("count" to count))
             count
         }
@@ -200,7 +190,6 @@ class CounterService : NativeRPCService() {
     }
 }
 
-// At app startup (annotated with @RPCServiceRegistryRoot):
 @RPCServiceRegistryRoot
 class AppRegistry {
     fun init() {
@@ -215,6 +204,7 @@ class AppRegistry {
 import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
 // Generated typed clients call NativeRPCClient.shared directly, or use NativeRPC facade:
+final sum = await NativeRPC.call<int>('counter.sum', [2, 3]);
 final next = await NativeRPC.call<int>('counter.increment');
 
 // Stream-based events (auto-subscribes on first listener, unsubscribes on last cancel)
@@ -271,6 +261,8 @@ pnpm run build
 node bin/native-rpc-codegen.js generate --config examples/config.json
 node bin/native-rpc-codegen.js check --config examples/config.json
 ```
+
+Use the [native input example](codegen/examples/native/config.json) to generate clients from Swift and Kotlin and check platform signatures. TypeScript contracts also accept synchronous positional methods such as `sum(a: number, b: number): number`.
 
 See [codegen/README.md](codegen/README.md) for the full contract specification, JSDoc tags (`@shouldExport`, `@serviceName`, `@rpcKind events`, `@platforms`, `@iosExecution`, `@androidExecution`, `@example`, `@minVersion`), and CLI commands (`generate`, `check`, `scan`).
 

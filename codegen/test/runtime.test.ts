@@ -18,6 +18,8 @@ test('generated platform fields validate and filter real Flutter requests and ne
   try {
     const modules = parseContracts([path.join(directory, 'test/fixtures/documented.ts')]);
     fs.writeFileSync(path.join(temporary, 'fixture.dart'), renderContracts(modules, 'dart'));
+    const native = parseContracts(['MathService.swift', 'MathService.kt'].map(name => path.join(directory, 'examples/native', name)));
+    fs.writeFileSync(path.join(temporary, 'math.dart'), renderContracts(native, 'dart'));
     const file = path.join(temporary, 'fixture_test.dart');
     fs.writeFileSync(file, `
 import 'package:flutter/foundation.dart';
@@ -25,6 +27,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 import '../test/support/fake_native.dart';
 import 'fixture.dart';
+import 'math.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -39,6 +42,13 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     await rpc.dispose();
     native.uninstall();
+  });
+  test('native positional methods send arrays and require FFI for synchronous calls', () async {
+    native.result = (request) => 7;
+    expect(await MathRPCService.sum(5, 2), 7);
+    expect(native.requests.single['params'], [5, 2]);
+    expect(() => MathRPCService.sumSync(5, 2), throwsA(isA<NativeRPCError>().having((e) => e.code, 'code', -32004)));
+    expect(native.requests, hasLength(1));
   });
   const file = FileRequest(name: 'report.pdf', kind: FileKind.file);
   test('iOS required field fails before any transport request', () async {

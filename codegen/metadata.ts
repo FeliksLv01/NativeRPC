@@ -106,7 +106,7 @@ export function enrichContracts(modules: ContractModule[], program: ts.Program, 
       method.platforms = readPlatforms(source, module.platforms);
       inheritCatalogMetadata(module.documentationMetadata, method.documentationMetadata, method.platforms, `${module.name}.${method.name}`);
       const parameterNode = source.parameters[0]?.type;
-      if (parameterNode) {
+      if (parameterNode && !method.positional) {
         const parameterType = checker.getTypeFromTypeNode(parameterNode);
         const dto = parameterType.getSymbol()?.declarations?.[0] ?? parameterNode;
         method.paramsDocumentation = ts.isInterfaceDeclaration(dto) ? readDocumentation(dto, checker) : {};
@@ -116,7 +116,15 @@ export function enrichContracts(modules: ContractModule[], program: ts.Program, 
       let resultNode = source.type;
       if (method.isAsync) resultNode = resultNode && ts.isTypeReferenceNode(resultNode) ? resultNode.typeArguments?.[0] : undefined;
       enrichType(method.returnType, resultNode);
-      // 方法示例表示参数对象；无参数方法和事件的示例表示返回值。
+      if (method.positional) {
+        for (const example of method.documentationMetadata.examples ?? []) {
+          if (!Array.isArray(example) || example.length !== method.parameters.length ||
+              !method.parameters.every((param, i) => method.platforms.every(platform => matches(example[i], param.type, platform)))) {
+            throw Error(`Invalid @example type on ${module.name}.${method.name}`);
+          }
+        }
+        continue;
+      }
       validateExamples(method.documentationMetadata, method.parameters.length ? { kind: 'interfaceType', members: method.parameters } : method.returnType,
         `${module.name}.${method.name}`, method.platforms);
     }
@@ -197,7 +205,7 @@ export function createManifest(modules: ContractModule[]): Manifest {
   function schema(value: ContractType | null): Schema {
     if (!value) return { kind: 'void' };
     switch (value.kind) {
-      case 'basicType': return { kind: value.value };
+      case 'basicType': return { kind: value.value, ...(value.wire && { wire: value.wire }) };
       case 'optionalType': return { ...schema(value.wrappedType), nullable: true };
       case 'arrayType': return { kind: 'array', items: schema(value.elementType) };
       case 'interfaceType': return model(value.name!, value.members, value.documentationMetadata);
@@ -212,7 +220,8 @@ export function createManifest(modules: ContractModule[]): Manifest {
     name: module.customTags.serviceName!, typeName: module.name, platforms: module.platforms, ...module.documentationMetadata,
     methods: module.methods.map(method => ({ ...(!method.isAsync && { synchronous: true }), name: method.name, rpc: `${module.customTags.serviceName}.${method.name}`,
       platforms: method.platforms, ...inheritCatalogMetadata(module.documentationMetadata, method.documentationMetadata, method.platforms, method.name),
-      params: method.parameters.length ? model(method.paramsName ?? `${module.name}${method.name[0].toUpperCase()}${method.name.slice(1)}Params`, method.parameters, method.paramsDocumentation) : null,
+      params: method.positional ? { kind: 'tuple' as const, elements: method.parameters.map(p => ({ name: p.name, type: schema(p.type) })) }
+        : method.parameters.length ? model(method.paramsName ?? `${module.name}${method.name[0].toUpperCase()}${method.name.slice(1)}Params`, method.parameters, method.paramsDocumentation) : null,
       result: schema(method.returnType) })),
     events: modules.filter(events => events.customTags.rpcKind === 'events' && events.customTags.serviceName === module.customTags.serviceName)
       .flatMap(events => {

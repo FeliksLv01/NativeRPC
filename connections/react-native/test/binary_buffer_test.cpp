@@ -57,6 +57,10 @@ int main() {
   const auto *method = schema.find("sample.fetch");
   assert(method && !method->synchronous && method->layoutHash);
   assert(schema.find("sample.version")->synchronous);
+  const auto *sum = schema.find("sample.sum");
+  assert(sum && sum->synchronous && sum->params->kind == TypeKind::Arguments);
+  assert(sum->params->object->count == 2);
+  assert(sum->params->object->fields[1].type->kind == TypeKind::Double);
   assert(!schema.find("sample.changed"));
   auto fields = method->result->object->fields;
   assert(std::string_view(fields[0].name) == "name");

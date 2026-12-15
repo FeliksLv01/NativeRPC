@@ -11,7 +11,7 @@ static size_t minimumBytes(const TypeDesc &type, size_t depth) {
     case Kind::Void: return 0;
     case Kind::Optional: case Kind::Bool: return 1;
     case Kind::Int64: case Kind::Double: return 8;
-    case Kind::Object: {
+    case Kind::Arguments: case Kind::Object: {
       size_t size = 0;
       for (size_t i = 0; i < type.object->count; ++i)
         size += minimumBytes(*type.object->fields[i].type, depth + 1);
@@ -61,6 +61,13 @@ void encodeJSIValue(jsi::Runtime &rt, BinaryWriter &writer, const TypeDesc &type
         encodeJSIValue(rt, writer, *type.element, array.getValueAtIndex(rt, i), depth + 1);
       return;
     }
+    case Kind::Arguments: {
+      auto args = value.asObject(rt).asArray(rt);
+      if (args.size(rt) != type.object->count) throw std::invalid_argument("Wrong argument count");
+      for (size_t i = 0; i < type.object->count; ++i)
+        encodeJSIValue(rt, writer, *type.object->fields[i].type, args.getValueAtIndex(rt, i), depth + 1);
+      return;
+    }
     case Kind::Object: {
       auto object = value.asObject(rt);
       if (object.isArray(rt) || object.isFunction(rt)) throw std::invalid_argument("Expected RPC object");
@@ -105,6 +112,7 @@ jsi::Value decodeJSIValue(jsi::Runtime &rt, BinaryReader &reader, const TypeDesc
         array.setValueAtIndex(rt, i, decodeJSIValue(rt, reader, *type.element, depth + 1));
       return array;
     }
+    case Kind::Arguments: throw std::invalid_argument("Arguments cannot be an RPC result");
     case Kind::Object: {
       jsi::Object obj(rt);
       for (size_t i = 0; i < type.object->count; ++i) {
