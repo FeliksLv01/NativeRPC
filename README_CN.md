@@ -123,6 +123,8 @@ pnpm --filter web-counter build
 
 **迁移已有服务时，请检查所有 `Function`。** 它现在允许从 RN 和 Flutter FFI 的调用线程同步执行。处理函数应短小、线程安全。UI 操作和依赖主线程的状态改用 `AsyncFunction`，耗时工作应异步调度。旧的 `CallerFunction` 仍可用。Swift 同步闭包为 `@Sendable`。
 
+Android SDK 自带 `NativeRpcSyncMainThread` 规则，无需额外配置。运行 `:app:lintDebug` 时，Lint 会对 `Function` 或 `CallerFunction` 中直接调用的 `@MainThread`、`@UiThread` 方法报错。仅编译 Kotlin 不会触发该检查。规则不追踪未标注的封装方法或嵌套回调。
+
 位置参数按声明顺序传数组，跨平台可用 0 到 8 个参数。单个 DTO 仍然传对象。基础类型自动匹配二进制编解码器，Swift `Int32` / `Int` 对应 Kotlin `Int`，`Int64` 对应 `Long`。复杂二进制 DTO 建议用合约生成。RN 使用 `openNativeRPC(viewTag, ['counter'])` 后可直接调用 `client.callSync<number>('counter.sum', [2, 3])`。Flutter 普通调用返回 Future，同步调用需要 FFI，开启二进制生成后的同步合约会提供 `xxxSync()`。
 
 ### 1. iOS 服务定义（Swift + Macro）

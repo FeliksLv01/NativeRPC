@@ -134,6 +134,8 @@ Declare the service identifier once with `@RPCServiceRegister("counter")`. The r
 
 **Review existing `Function` handlers when upgrading.** They now allow synchronous entry from RN and Flutter FFI on the calling thread. Keep them short and thread-safe. Move UI access and main-thread state to `AsyncFunction` and schedule expensive work asynchronously. Swift synchronous closures are `@Sendable`. The old `CallerFunction` spelling remains available.
 
+The Android SDK bundles the `NativeRpcSyncMainThread` Lint rule with no extra setup. Run `:app:lintDebug` to catch direct calls to `@MainThread` or `@UiThread` methods inside `Function` and `CallerFunction`. Kotlin compilation alone does not run this check. The rule does not follow unannotated wrappers or nested callbacks.
+
 Pass positional arguments as an array in declaration order (0–8 across both platforms), or pass a single DTO as an object. Built-in binary codecs match Swift `Int32` / `Int` to Kotlin `Int` and `Int64` to `Long`. Use schema generation for complex binary DTOs. In RN, open with `openNativeRPC(viewTag, ['counter'])` and call `client.callSync<number>('counter.sum', [2, 3])`. Flutter channel calls return a Future. For synchronous Flutter calls use FFI and the generated `xxxSync()` method for a synchronous contract with binary codecs enabled.
 
 ### 1. Define a Service on iOS (Swift + Macro)

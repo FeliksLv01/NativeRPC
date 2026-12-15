@@ -77,3 +77,50 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }
+
+// Hosts can include just sdk/android as a project. Keep the checks on a separate
+// JVM classpath so neither the lint API nor the detector enters the Android app.
+val lintVersion = "31.11.1"
+val ruleApi = configurations.create("nativeRpcLintApi") { isCanBeConsumed = false }
+val ruleTests = configurations.create("nativeRpcLintTests") {
+    isCanBeConsumed = false
+    extendsFrom(ruleApi)
+}
+
+dependencies {
+    add(ruleApi.name, "com.android.tools.lint:lint-api:$lintVersion")
+    add(ruleTests.name, "com.android.tools.lint:lint-tests:$lintVersion")
+    add(ruleTests.name, "junit:junit:4.13.2")
+}
+
+val compileRules = tasks.register<JavaCompile>("compileNativeRpcLint") {
+    source("lint/src/main/java")
+    classpath = ruleApi
+    destinationDirectory.set(layout.buildDirectory.dir("nativeRpcLint/classes"))
+    options.release.set(11)
+}
+
+val ruleJar = tasks.register<Jar>("nativeRpcLintJar") {
+    archiveFileName.set("nativerpc-lint.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("nativeRpcLint"))
+    from(compileRules.flatMap { it.destinationDirectory })
+    from("lint/src/main/resources")
+}
+
+dependencies.add("lintPublish", files(ruleJar))
+
+val compileRuleTests = tasks.register<JavaCompile>("compileNativeRpcLintTests") {
+    source("lint/src/test/java")
+    classpath = files(ruleJar, ruleTests)
+    destinationDirectory.set(layout.buildDirectory.dir("nativeRpcLint/testClasses"))
+    options.release.set(17)
+}
+
+val checkRules = tasks.register<Test>("testNativeRpcLint") {
+    group = "verification"
+    testClassesDirs = files(compileRuleTests.flatMap { it.destinationDirectory })
+    classpath = files(testClassesDirs, ruleJar, ruleTests)
+    useJUnit()
+}
+
+tasks.named("check") { dependsOn(checkRules) }
