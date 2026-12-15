@@ -5,17 +5,6 @@
 
 import Foundation
 
-// MARK: - Service Name
-
-/// Defines the name of the service
-///
-/// - Note: **Deprecated in v2.2** - Service name is now automatically set from the
-///   `serviceName` class property. You no longer need to call `Name()` in your definition.
-@available(*, deprecated, message: "Name() is no longer needed. Service name is automatically set from the serviceName class property.")
-public func Name(_ name: String) -> ServiceNameDefinition {
-    ServiceNameDefinition(name: name)
-}
-
 // MARK: - Constants
 
 /// Defines a constant value
@@ -28,67 +17,55 @@ public func Constant(_ name: String, @_implicitSelfCapture _ provider: @escaping
     ConstantDefinition(name: name, valueProvider: provider)
 }
 
-// MARK: - Sync Functions
+// MARK: - Caller-thread synchronous functions
 
-/// Creates a synchronous function with no parameters
-public func Function<R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @escaping () throws -> R) -> SyncFunctionDefinition<VoidParams, R> {
-    SyncFunctionDefinition(name: name, argumentsCount: 0) { _ in try body() }
+/// Runs inline for synchronous callers. Keep the body short and thread-safe.
+/// Use AsyncFunction for UI work or operations that suspend.
+public func Function<R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> R) -> SyncFunctionDefinition<VoidParams, R> {
+    SyncFunctionDefinition<VoidParams, R>(callerName: name, argumentsCount: 0, callerBody: { _ in try body() })
 }
 
 /// Creates a synchronous function returning Void (no return value)
-public func Function(_ name: String, @_implicitSelfCapture _ body: @escaping () throws -> Void) -> SyncFunctionDefinition<VoidParams, VoidResult> {
-    SyncFunctionDefinition(name: name, argumentsCount: 0) { _ in
+public func Function(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> Void) -> SyncFunctionDefinition<VoidParams, VoidResult> {
+    SyncFunctionDefinition<VoidParams, VoidResult>(callerName: name, argumentsCount: 0, callerBody: { _ in
         try body()
         return VoidResult()
-    }
+    })
 }
 
 /// Creates a synchronous function with Codable parameters
-public func Function<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @escaping (Params) throws -> R) -> SyncFunctionDefinition<Params, R> {
-    SyncFunctionDefinition(name: name, argumentsCount: 1, body: body)
+public func Function<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> R) -> SyncFunctionDefinition<Params, R> {
+    SyncFunctionDefinition(callerName: name, argumentsCount: 1, callerBody: body)
 }
 
 /// Creates a synchronous function with Codable parameters returning Void
-public func Function<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @escaping (Params) throws -> Void) -> SyncFunctionDefinition<Params, VoidResult> {
-    SyncFunctionDefinition(name: name, argumentsCount: 1) { params in
+public func Function<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> Void) -> SyncFunctionDefinition<Params, VoidResult> {
+    SyncFunctionDefinition<Params, VoidResult>(callerName: name, argumentsCount: 1, callerBody: { params in
         try body(params)
         return VoidResult()
-    }
+    })
 }
 
-// MARK: - Functions safe for direct invocation on a JS caller thread
+// MARK: - Compatibility aliases
 
+@available(*, deprecated, renamed: "Function")
 public func CallerFunction<R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> R) -> SyncFunctionDefinition<VoidParams, R> {
-    let function = SyncFunctionDefinition<VoidParams, R>(name: name, argumentsCount: 0) { _ in try body() }
-    function.allowsCallerSync = true
-    return function.runInBackground()
+    Function(name, body)
 }
 
-/// Creates a synchronous function returning Void (no return value)
+@available(*, deprecated, renamed: "Function")
 public func CallerFunction(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping () throws -> Void) -> SyncFunctionDefinition<VoidParams, VoidResult> {
-    let function = SyncFunctionDefinition<VoidParams, VoidResult>(name: name, argumentsCount: 0) { _ in
-        try body()
-        return VoidResult()
-    }
-    function.allowsCallerSync = true
-    return function.runInBackground()
+    Function(name, body)
 }
 
-/// Creates a synchronous function with Codable parameters
+@available(*, deprecated, renamed: "Function")
 public func CallerFunction<Params: Decodable, R: Encodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> R) -> SyncFunctionDefinition<Params, R> {
-    let function = SyncFunctionDefinition(name: name, argumentsCount: 1, body: body)
-    function.allowsCallerSync = true
-    return function.runInBackground()
+    Function(name, body)
 }
 
-/// Creates a synchronous function with Codable parameters returning Void
+@available(*, deprecated, renamed: "Function")
 public func CallerFunction<Params: Decodable>(_ name: String, @_implicitSelfCapture _ body: @Sendable @escaping (Params) throws -> Void) -> SyncFunctionDefinition<Params, VoidResult> {
-    let function = SyncFunctionDefinition<Params, VoidResult>(name: name, argumentsCount: 1) { params in
-        try body(params)
-        return VoidResult()
-    }
-    function.allowsCallerSync = true
-    return function.runInBackground()
+    Function(name, body)
 }
 
 // MARK: - Async Functions (Swift Concurrency, MainActor by default)

@@ -43,6 +43,28 @@ data class PersonResult(
  */
 class ServiceDefinitionBuilderTest {
     
+    @Test
+    fun inferredFunctionsSupportPositionalJsonAndBinary() = runBlocking {
+        val definition = serviceDefinition {
+            Function("sum") { a: Int, b: Int -> a + b }
+            Function("eight") { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int ->
+                listOf(a, b, c, d, e, f, g, h)
+            }
+            Function("values") { listOf("hello", "world") }
+            AsyncFunction("join") { a: String, b: Int -> a + b }
+            AsyncFunction("version") { "1" }
+        }
+        val sum = definition.callerFunction("sum")!!
+        assertEquals(5, sum.call(listOf(2, 3)))
+        assertArrayEquals(byteArrayOf(5, 0, 0, 0), sum.callBinary(byteArrayOf(2, 0, 0, 0, 3, 0, 0, 0)))
+        assertThrows(com.nativerpc.core.NativeRPCError::class.java) { sum.callBinary(byteArrayOf(1)) }
+        assertNull(definition.callerFunction("join"))
+        assertEquals("v2", definition.call("join", listOf("v", 2L)))
+        assertEquals("1", definition.call("version", emptyList()))
+        assertEquals((1L..8L).toList(), definition.call("eight", (1..8).toList()))
+        assertEquals(listOf("hello", "world"), definition.call("values", emptyList()))
+    }
+
     // MARK: - Basic Function Tests
     
     @Test

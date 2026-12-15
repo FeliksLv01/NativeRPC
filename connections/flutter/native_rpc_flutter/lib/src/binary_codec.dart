@@ -130,6 +130,7 @@ final class NativeRPCBinaryWriter {
   void writeBool(bool value) => writeUInt8(value ? 1 : 0);
 
   void writeInt32(int value) {
+    RangeError.checkValueInInterval(value, -0x80000000, 0x7fffffff, 'value');
     _ensureCapacity(4);
     _bd.setInt32(_offset, value, Endian.little);
     _offset += 4;

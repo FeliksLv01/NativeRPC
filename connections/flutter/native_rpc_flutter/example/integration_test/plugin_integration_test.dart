@@ -9,6 +9,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('counter RPC increment and reset round-trip', (WidgetTester tester) async {
+    expect(await NativeRPC.call<int>('counter.sum', [2, 3]), 5);
     await NativeRPC.call<num>('counter.reset');
     final subscribed = Completer<void>();
     NativeRPCClient.onCall = (method, path) {
@@ -28,6 +29,10 @@ void main() {
     final client = NativeRPCFFIClient.tryCreate()!;
     addTearDown(client.dispose);
     expect(NativeRPCBinaryReader(client.callBinarySync('counter', 'getVersion')).readString(), '1');
+    final args = NativeRPCBinaryWriter()
+      ..writeInt32(2)
+      ..writeInt32(3);
+    expect(NativeRPCBinaryReader(client.callBinarySync('counter', 'sum', args.toBytes())).readInt64(), 5);
     final bytes = await client.callBinaryAsync('counter', 'getVersion').timeout(const Duration(seconds: 10));
     expect(NativeRPCBinaryReader(bytes).readString(), '1');
   });

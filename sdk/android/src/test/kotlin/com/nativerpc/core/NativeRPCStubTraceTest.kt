@@ -2,7 +2,6 @@ package com.nativerpc.core
 
 import com.nativerpc.connection.NativeRPCJSRuntime
 import kotlinx.serialization.json.*
-import kotlinx.serialization.serializer
 import com.nativerpc.dsl.serviceDefinition
 import com.nativerpc.dsl.replyBeforeAction
 import java.util.concurrent.CopyOnWriteArrayList
@@ -43,7 +42,7 @@ class NativeRPCStubTraceTest {
     }
 
     @Test
-    fun `react caller thread methods are opt in and scopes close independently`() {
+    fun `react functions run synchronously and scopes close independently`() {
         val runtime = NativeRPCJSRuntime()
         fun open() = runtime.open(NativeRPCConnectionType.REACT_NATIVE, listOf(TRACE_SERVICE)) { _, _ -> }
         fun call(scope: String, method: String): JsonObject {
@@ -54,7 +53,28 @@ class NativeRPCStubTraceTest {
         val second = open()
         try {
             assertEquals("1", call(first, "version")["result"]?.jsonPrimitive?.content)
+            val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                worker.submit {
+                    val id = Thread.currentThread().id.toString()
+                    assertEquals(id, call(first, "callerThread")["result"]?.jsonPrimitive?.content)
+                    val bytes = com.nativerpc.connection.NativeRPCFFIRuntime.callBinarySync(first, TRACE_SERVICE, "callerThread", byteArrayOf())
+                    assertEquals(id, com.nativerpc.dsl.NativeRPCBinaryReader(bytes).readString())
+                }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            } finally {
+                worker.shutdownNow()
+            }
             assertTrue(call(first, "echo").containsKey("error"))
+            fun invoke(name: String, params: String): JsonObject {
+                val frame = """{"id":"2","method":"trace.$name","params":$params}"""
+                return Json.parseToJsonElement(runtime.dispatch(first, frame, true)).jsonObject
+            }
+            assertEquals("HELLO", invoke("upper", """["hello"]""")["result"]?.jsonPrimitive?.content)
+            assertEquals(5, invoke("sum", "[2,3]")["result"]?.jsonPrimitive?.int)
+            assertEquals("v2", invoke("format", """["v",2,true]""")["result"]?.jsonPrimitive?.content)
+            for (invalid in listOf("[2]", "[1,2,3]", "[true,2]")) {
+                assertEquals(-32602, invoke("sum", invalid)["error"]?.jsonObject?.get("code")?.jsonPrimitive?.int)
+            }
             runtime.close(first)
             assertTrue(call(first, "version").containsKey("error"))
             assertEquals("1", call(second, "version")["result"]?.jsonPrimitive?.content)
@@ -180,7 +200,11 @@ class NativeRPCStubTraceTest {
 
     private class TraceRPCService : NativeRPCService() {
         override fun definition() = serviceDefinition {
-            CallerFunction("version", serializer<String>()) { "1" }
+            Function("version") { "1" }
+            Function("callerThread") { Thread.currentThread().id.toString() }
+            Function("sum") { a: Int, b: Int -> a + b }
+            Function("upper") { message: String -> message.uppercase() }
+            Function("format") { name: String, value: Int, enabled: Boolean -> if (enabled) "$name$value" else name }
             AsyncFunction<Map<String, Any?>, Map<String, Any?>>("echo") { params ->
                 mapOf("echo" to params["value"])
             }

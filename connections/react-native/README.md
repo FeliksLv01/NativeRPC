@@ -39,6 +39,7 @@ const client = await openNativeRPC(viewTag, ['counter']);
 const counter = new CounterRPCService(client);
 try {
   const version = counter.getVersion();
+  const sum = client.callSync<number>('counter.sum', [2, 3]);
   const unsubscribe = await counter.onCountChanged(({count}) => console.log(count));
   await counter.increment();
   await unsubscribe();
@@ -47,7 +48,7 @@ try {
 }
 ```
 
-A contract method returning `T` generates a synchronous TypeScript method. Implement it with `CallerFunction` and keep the handler short and thread-safe. It runs on the calling JS thread. A contract returning `Promise<T>` uses async dispatch and can use the normal UI-thread or background execution policy. Both paths use the service instance for the page. The default transport uses JSON. Closing the page rejects outstanding JS calls and releases its subscriptions. Close the client during unmount, including when opening finishes after unmount.
+A contract method returning `T` generates a synchronous TypeScript method. Implement it with `Function` and keep the handler short and thread-safe. It runs on the calling JS thread. A contract returning `Promise<T>` uses async dispatch and can use the normal UI-thread or background execution policy. Both paths use the service instance for the page. The default transport uses JSON. Closing the page rejects outstanding JS calls and releases its subscriptions. Close the client during unmount, including when opening finishes after unmount.
 
 [CounterScreen.tsx](example/CounterScreen.tsx) handles mounting, cleanup and event delivery. To run it in a host, link the existing [Swift counter and DTOs](../flutter/native_rpc_flutter/example/ios/Runner/) or [Kotlin counter](../flutter/native_rpc_flutter/example/android/app/src/main/kotlin/com/nativerpc/native_rpc_example/CounterService.kt), register the service, and render the screen. Within an app, import the adapter from `@nativerpc/react-native`.
 

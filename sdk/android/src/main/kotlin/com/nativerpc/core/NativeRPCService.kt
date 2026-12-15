@@ -1,8 +1,7 @@
 package com.nativerpc.core
 
 import com.nativerpc.dsl.LifecycleType
-import com.nativerpc.dsl.ServiceDefinitionContainer
-import com.nativerpc.dsl.serviceDefinition
+import com.nativerpc.dsl.ServiceDefinition
 
 /** Base class for per-connection RPC service instances. */
 abstract class NativeRPCService {
@@ -15,21 +14,21 @@ abstract class NativeRPCService {
     var stub: NativeRPCStub? = null
         internal set
 
-    private var _definitionContainer: ServiceDefinitionContainer? = null
+    private var _definitionContainer: ServiceDefinition? = null
 
-    val definitionContainer: ServiceDefinitionContainer
+    val definitionContainer: ServiceDefinition
         get() = ensureDefinitionContainer()
 
     val name: String
         get() = definitionContainer.serviceName
 
-    abstract fun definition(): ServiceDefinitionContainer
+    abstract fun definition(): ServiceDefinition
 
-    internal fun prepareDefinitionContainer(serviceName: String): ServiceDefinitionContainer {
+    internal fun prepareDefinitionContainer(serviceName: String): ServiceDefinition {
         return ensureDefinitionContainer(serviceName)
     }
 
-    private fun ensureDefinitionContainer(serviceName: String? = null): ServiceDefinitionContainer {
+    private fun ensureDefinitionContainer(serviceName: String? = null): ServiceDefinition {
         if (_definitionContainer == null) {
             val container = definition()
             serviceName?.let(container::setServiceName)

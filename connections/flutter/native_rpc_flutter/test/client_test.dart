@@ -16,6 +16,13 @@ void main() {
     native.uninstall();
   });
 
+  test('positional arguments keep order and use the existing request envelope', () async {
+    native.result = (request) => request['params'];
+    expect(await rpc.call('sample.echo', ['a', 2, true]), ['a', 2, true]);
+    await expectLater(rpc.call('sample.echo', 2), throwsA(isA<NativeRPCError>().having((e) => e.code, 'code', -32602)));
+    expect(native.requests, hasLength(1));
+  });
+
   test('concurrent requests correlate responses by id, including null result', () async {
     native.respond = false;
     final first = rpc.call('sample.first');

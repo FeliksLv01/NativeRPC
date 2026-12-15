@@ -65,12 +65,12 @@ extension AnyAsyncFunction {
 
 /// Synchronous function definition with Codable params support
 ///
-/// By default, sync functions run on the main thread for UI safety.
-/// Use `.runInBackground()` to explicitly run on a background queue.
+/// Direct initialization preserves the legacy main-actor policy. The Function DSL
+/// takes a Sendable handler and enables inline dispatch for synchronous callers.
 public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnySyncFunction {
     public let name: String
     public let argumentsCount: Int
-    public internal(set) var allowsCallerSync = false
+    public private(set) var allowsCallerSync = false
     private let body: (Params) throws -> R
     
     /// Whether to run on MainActor (default: true for UI safety)
@@ -82,6 +82,13 @@ public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnyS
         self.body = body
     }
     
+    // The public factories require @Sendable. The adapter also handles VoidParams and VoidResult.
+    convenience init(callerName name: String, argumentsCount: Int, callerBody: @escaping (Params) throws -> R) {
+        self.init(name: name, argumentsCount: argumentsCount, body: callerBody)
+        allowsCallerSync = true
+        requiresMainActor = false
+    }
+
     public func call(args: [Any]) throws -> Any? {
         let params: Params = try decodeParams(from: args)
         let result = try body(params)
@@ -101,9 +108,7 @@ public final class SyncFunctionDefinition<Params: Decodable, R: Encodable>: AnyS
         guard let encodable = result as? any NativeRPCBinaryEncodable else {
             return nil
         }
-        let writer = NativeRPCBinaryWriter()
-        encodable.encodeBinary(to: writer)
-        return writer.toData()
+        return try NativeRPCBinaryWriter.encodeResult(encodable)
     }
 
     // MARK: - Fluent API
@@ -196,9 +201,7 @@ public final class AsyncFunctionDefinition<Params: Decodable & Sendable, R: Enco
         guard let encodable = result as? any NativeRPCBinaryEncodable else {
             return nil
         }
-        let writer = NativeRPCBinaryWriter()
-        encodable.encodeBinary(to: writer)
-        return writer.toData()
+        return try NativeRPCBinaryWriter.encodeResult(encodable)
     }
 }
 
@@ -212,15 +215,6 @@ public struct ConstantDefinition: AnyServiceDefinitionElement {
     public init(name: String, valueProvider: @escaping () -> Any?) {
         self.name = name
         self.valueProvider = valueProvider
-    }
-}
-
-/// Definition for service name
-public struct ServiceNameDefinition: AnyServiceDefinitionElement {
-    public let name: String
-    
-    public init(name: String) {
-        self.name = name
     }
 }
 
@@ -288,8 +282,8 @@ public struct LifecycleDefinition: AnyServiceDefinitionElement {
 
 private func decodeParams<Params: Decodable>(from args: [Any]) throws -> Params {
     if Params.self == VoidParams.self { return VoidParams() as! Params }
-    guard let object = args.first as? [String: Any] else {
-        throw NativeRPCError.invalidParams("Expected params dictionary, got: \(type(of: args.first ?? "nil"))")
+    guard let object = args.first else {
+        throw NativeRPCError.invalidParams("Missing argument")
     }
     do {
         return try NativeRPCObjectDecoder(value: object).decode(Params.self)
@@ -298,14 +292,14 @@ private func decodeParams<Params: Decodable>(from args: [Any]) throws -> Params 
     }
 }
 
-private func encodeResult<R: Encodable>(_ result: R) throws -> Any {
+func encodeResult<R: Encodable>(_ result: R) throws -> Any {
     if R.self == VoidResult.self { return NSNull() }
     if result is Int || result is Double || result is String || result is Bool { return result }
     return try NativeRPCObjectEncoder.object(result)
 }
 
 /// Describe a DecodingError for user-friendly error messages
-private func describeDecodingError(_ error: DecodingError) -> String {
+func describeDecodingError(_ error: DecodingError) -> String {
     switch error {
     case .keyNotFound(let key, _):
         return "Missing required key: '\(key.stringValue)'"

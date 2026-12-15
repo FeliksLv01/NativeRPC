@@ -40,18 +40,22 @@ final class MacroCounterService: NativeRPCService {
     private(set) var didCreate = false
     private(set) var didDestroy = false
 
-    @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        CallerFunction("version") { "1" }
+    override func definition() -> ServiceDefinition {
+        Function("version") { "1" }
+        Function("echo") { (message: String) in message }
+        Function("sum") { (a: Int32, b: Int32) in a + b }
+        Function("format") { (name: String, value: Int, enabled: Bool) in
+            enabled ? name + String(value) : name
+        }
         Constant("initialValue", 0)
 
-        Function("increment") { () -> Int in
+        AsyncFunction("increment") { () -> Int in
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count
         }
         
-        Function("add") { (params: AddParams) -> Int in
+        AsyncFunction("add") { (params: AddParams) -> Int in
             self.count += params.a + params.b
             return self.count
         }
@@ -90,9 +94,9 @@ public final class CustomInitService: NativeRPCService {
     }
     
     @ServiceDefinitionBuilder
-    public override func definition() -> ServiceDefinitionContainer {
-        Function("marker") { () -> String in
-            self.marker
+    public override func definition() -> ServiceDefinition {
+        Function("marker") { [marker] in
+            marker
         }
     }
 }
@@ -175,7 +179,7 @@ final class NativeRPCKitTests: XCTestCase {
     // MARK: - End-to-End Connection Calls, Events, Interceptors & Cleanup
     
     @MainActor
-    func testReactSurfaceIsolationAndCallerThreadOptIn() throws {
+    func testReactSurfaceIsolationAndSynchronousFunctions() throws {
         NativeRPCServiceCenter.shared.autoScan()
         let runtime = NativeRPCJSRuntime()
         let first = try runtime.open(type: .reactNative, syncServices: ["macroCounter"]) { _, _ in }
@@ -189,6 +193,22 @@ final class NativeRPCKitTests: XCTestCase {
         }
         XCTAssertEqual(try call(first, "version")["result"] as? String, "1")
         XCTAssertNotNil(try call(first, "increment")["error"])
+        func invoke(_ method: String, _ params: String) throws -> [String: Any] {
+            let frame = #"{"id":"2","method":"macroCounter.\#(method)","params":\#(params)}"#
+            let response = runtime.dispatch(scope: first, frame: frame, synchronous: true)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])
+        }
+        XCTAssertEqual(try invoke("echo", #"["hello"]"#)["result"] as? String, "hello")
+        XCTAssertEqual(try invoke("sum", "[2,3]")["result"] as? Int, 5)
+        XCTAssertEqual(try invoke("format", #"["v",2,true]"#)["result"] as? String, "v2")
+        for invalid in ["[2]", "[1,2,3]", "[true,2]"] {
+            let error = try invoke("sum", invalid)["error"] as? [String: Any]
+            XCTAssertEqual(error?["code"] as? Int, NativeRPCErrorCode.invalidParams)
+        }
+        let data = try Data([2, 0, 0, 0, 3, 0, 0, 0]).withUnsafeBytes {
+            try NativeRPCFFIRuntime.shared.callBinarySync(scope: first, service: "macroCounter", method: "sum", payload: $0)
+        }
+        XCTAssertEqual(data, Data([5, 0, 0, 0]))
         runtime.close(first)
         XCTAssertNotNil(try call(first, "version")["error"])
         XCTAssertEqual(try call(second, "version")["result"] as? String, "1")
@@ -214,7 +234,7 @@ final class NativeRPCKitTests: XCTestCase {
         
         // 1. Subscribe with params
         connection.handleReceivedString(#"{"id":"1","method":"rpc.subscribe","params":{"event":"macroCounter.countChanged","topic":"updates"}}"#)
-        // 2. Sync call that emits event (produces 1 response + 1 notification)
+        // 2. MainActor call that emits event (produces 1 response + 1 notification)
         connection.handleReceivedString(#"{"id":"2","method":"macroCounter.increment"}"#)
         // 3. Async call with Codable params & result
         connection.handleReceivedString(#"{"id":"3","method":"macroCounter.fetch","params":{"id":"42"}}"#)

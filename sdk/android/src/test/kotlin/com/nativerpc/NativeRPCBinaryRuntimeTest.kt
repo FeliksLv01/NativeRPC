@@ -7,7 +7,6 @@ import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.UNIT
 import com.nativerpc.dsl.serviceDefinition
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,7 +25,7 @@ class NativeRPCBinaryRuntimeTest {
                 override fun definition() = serviceDefinition {
                     OnCreate { created++ }
                     OnDestroy { destroyed++ }
-                    CallerFunction<Int>("increment", Int.serializer(), UNIT, INT) { ++count }
+                    Function("increment") { ++count }
                     AsyncFunction<Int>("current", binaryParamsCodec = UNIT, binaryResultCodec = INT) { count }
                 }
             }
@@ -84,7 +83,7 @@ class NativeRPCBinaryRuntimeTest {
                         Events("changed")
                         OnDestroy { destroyed++ }
                         AsyncFunction<Int>("read", binaryParamsCodec = UNIT, binaryResultCodec = INT) { count }
-                        CallerFunction<Int>("increment", Int.serializer(), UNIT, INT) {
+                        Function("increment") {
                             emit("changed", ++count)
                             count
                         }
@@ -134,7 +133,7 @@ class NativeRPCBinaryRuntimeTest {
             object : NativeRPCService() {
                 var count = 0
                 override fun definition() = serviceDefinition {
-                    CallerFunction<Int>("increment", Int.serializer(), UNIT, INT) { ++count }
+                    Function("increment") { ++count }
                 }
             }
         }

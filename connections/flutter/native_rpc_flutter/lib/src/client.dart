@@ -94,13 +94,14 @@ final class NativeRPCClient {
   }
 
   /// Sends a raw protocol request (`"service.method"`).
-  Future<Object?> call(String method, [Map<String, Object?>? params]) async {
+  /// Pass a map for a named parameter object or a list for positional arguments.
+  Future<Object?> call(String method, [Object? params]) async {
     final waitsForUser = Zone.current[_userInteractionKey] == true;
     NativeRPCCallCompletion? completion;
     try {
       final observer = onCall;
       if (observer != null) {
-        final eventPath = (method == 'rpc.subscribe' || method == 'rpc.unsubscribe') ? (params?['event']) : null;
+        final eventPath = params is Map && (method == 'rpc.subscribe' || method == 'rpc.unsubscribe') ? params['event'] : null;
         completion = observer(method, eventPath is String ? eventPath : null);
       }
     } catch (_) {
@@ -113,6 +114,9 @@ final class NativeRPCClient {
     var reasonCode = 'invalid_params';
     try {
       _validatePath(method);
+      if (params != null && params is! Map && params is! List) {
+        throw const NativeRPCError(-32602, 'Expected a parameter object or positional argument list');
+      }
       failureStage = 'lifecycle';
       reasonCode = 'connection_closed';
       if (_closed) {

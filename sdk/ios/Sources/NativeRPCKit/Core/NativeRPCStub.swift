@@ -29,7 +29,7 @@ private struct SendableIncomingMessageBox: @unchecked Sendable {
 /// ```
 /// ServiceHolder (owned by Stub)
 ///   ├── service: NativeRPCService      (strong)
-///   └── definition: ServiceDefinitionContainer  (strong)
+///   └── definition: ServiceDefinition  (strong)
 ///         └── closures ──strong──> service
 /// ```
 ///
@@ -40,7 +40,7 @@ private struct SendableIncomingMessageBox: @unchecked Sendable {
 /// after publication except during teardown.
 struct ServiceHolder: @unchecked Sendable {
     let service: NativeRPCService
-    let definition: ServiceDefinitionContainer
+    let definition: ServiceDefinition
 }
 
 // MARK: - NativeRPCStub
@@ -327,19 +327,8 @@ final class NativeRPCStub: @unchecked Sendable {
             return
         }
         
-        // Convert params to args array
-        let params = requestInfo.params
-        let args: [Any]
-        if let paramsArray = params as? [Any] {
-            args = paramsArray
-        } else if let paramsDict = params as? [String: Any] {
-            args = [paramsDict]
-        } else if params != nil {
-            args = [params!]
-        } else {
-            args = []
-        }
-        
+        let args = Self.arguments(from: requestInfo.params)
+
         do {
             // Call the method via definition
             let result = try await holder.definition.call(method: methodName, args: args)
@@ -592,6 +581,11 @@ final class NativeRPCStub: @unchecked Sendable {
         return result.sorted()
     }
 
+    private static func arguments(from params: Any?) -> [Any] {
+        guard let params else { return [] }
+        return params as? [Any] ?? [params]
+    }
+
     // MARK: - Binary & Direct Sync Dispatch (Through Stub & Interceptors)
 
     /// Thread-safe read of an already-instantiated ServiceHolder (for caller-thread sync dispatch).
@@ -758,7 +752,7 @@ final class NativeRPCStub: @unchecked Sendable {
                   function.allowsCallerSync else {
                 throw NativeRPCError.methodNotFound(request.method)
             }
-            let args: [Any] = request.params.map { [$0] } ?? []
+            let args: [Any] = Self.arguments(from: request.params)
             guard args.count == function.argumentsCount else {
                 throw NativeRPCError.invalidParams("Wrong argument count")
             }
@@ -818,7 +812,7 @@ final class NativeRPCStub: @unchecked Sendable {
                   function.allowsCallerSync else {
                 throw NativeRPCError.methodNotFound(methodName, service: serviceName)
             }
-            let args: [Any] = params.map { [$0] } ?? []
+            let args: [Any] = Self.arguments(from: params)
             let result = try function.call(args: args)
             let response = NativeRPCResponse(id: "ffi", result: result)
             let encoded = try encoder.encode(response)

@@ -153,6 +153,16 @@ public struct NativeRPCBinaryReader {
 /// Little-endian positional binary writer.
 public final class NativeRPCBinaryWriter {
     public private(set) var bytes: [UInt8]
+    fileprivate var integerOverflow = false
+
+    static func encodeResult(_ value: any NativeRPCBinaryEncodable) throws -> Data {
+        let writer = NativeRPCBinaryWriter()
+        value.encodeBinary(to: writer)
+        guard !writer.integerOverflow else {
+            throw NativeRPCError.internalError("Int result exceeds the 32-bit wire range. Use Int64 / Long.")
+        }
+        return writer.toData()
+    }
 
     public init(capacity: Int = 128) {
         self.bytes = []
@@ -251,6 +261,20 @@ extension Bool: NativeRPCBinaryCodable {
     }
     public func encodeBinary(to writer: NativeRPCBinaryWriter) {
         writer.writeBool(self)
+    }
+}
+
+/// Match Kotlin Int on the wire. Use Int64 / Long for wider values.
+extension Int: NativeRPCBinaryCodable {
+    public init(fromBinary reader: inout NativeRPCBinaryReader) throws {
+        self = Int(try reader.readInt32())
+    }
+    public func encodeBinary(to writer: NativeRPCBinaryWriter) {
+        guard let value = Int32(exactly: self) else {
+            writer.integerOverflow = true
+            return
+        }
+        writer.writeInt32(value)
     }
 }
 

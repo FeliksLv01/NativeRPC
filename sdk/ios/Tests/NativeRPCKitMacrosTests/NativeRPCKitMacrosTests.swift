@@ -13,14 +13,15 @@ final class NativeRPCKitMacrosTests: XCTestCase {
             """
             @RPCServiceRegister("counter")
             final class CounterService: NativeRPCService {
-                override func definition() -> ServiceDefinitionContainer {
+                override func definition() -> ServiceDefinition {
                     Events("countChanged")
                 }
             }
             """,
             expandedSource: """
             final class CounterService: NativeRPCService {
-                override func definition() -> ServiceDefinitionContainer {
+                @ServiceDefinitionBuilder
+                override func definition() -> ServiceDefinition {
                     Events("countChanged")
                 }
 
@@ -54,12 +55,20 @@ final class NativeRPCKitMacrosTests: XCTestCase {
                 public required init(context: NativeRPCContext) {
                     super.init(context: context)
                 }
+
+                public override func definition() -> ServiceDefinition {
+                    ProfileRPCBinding.definition(self)
+                }
             }
             """,
             expandedSource: """
             public final class ProfileService: NativeRPCService {
                 public required init(context: NativeRPCContext) {
                     super.init(context: context)
+                }
+
+                public override func definition() -> ServiceDefinition {
+                    ProfileRPCBinding.definition(self)
                 }
 
                 public override class var serviceName: String {
@@ -80,6 +89,26 @@ final class NativeRPCKitMacrosTests: XCTestCase {
         )
     }
     
+    func testRejectsBlankServiceIdentifier() {
+        let diagnostic = DiagnosticSpec(
+            message: "@RPCServiceRegister requires a non-blank service name string literal.",
+            line: 1, column: 1
+        )
+        assertMacroExpansion(
+            """
+            @RPCServiceRegister("  ")
+            final class Counter: NativeRPCService {
+            }
+            """,
+            expandedSource: """
+            final class Counter: NativeRPCService {
+            }
+            """,
+            diagnostics: [diagnostic, diagnostic],
+            macros: testMacros
+        )
+    }
+
     func testRejectsStruct() {
         assertMacroExpansion(
             """

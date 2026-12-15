@@ -39,9 +39,8 @@ struct AddParams: Codable, Sendable {
 final class CounterService: NativeRPCService {
     private var count = 0
 
-    @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        Function("increment") { () -> Int in
+    override func definition() -> ServiceDefinition {
+        AsyncFunction("increment") { () -> Int in
             self.count += 1
             self.emit("countChanged", data: ["count": self.count])
             return self.count

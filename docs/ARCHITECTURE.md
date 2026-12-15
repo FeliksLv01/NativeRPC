@@ -41,13 +41,13 @@ flowchart LR
 - `NativeRPCServiceCenter` stores **service types / factories** globally (never shared mutable service instances).
 - Each `NativeRPCConnection` owns a dedicated `NativeRPCStub` and `NativeRPCContext`.
 - Services are lazily instantiated on first RPC call or event subscription for that connection, and destroyed automatically when `connection.close()` runs.
-- On iOS (`NativeRPCKit`), `NativeRPCStub` owns both the `NativeRPCService` instance and its `ServiceDefinitionContainer` inside `ServiceHolder` (tree ownership), preventing retain cycles so DSL closures can safely capture `self`.
+- On iOS (`NativeRPCKit`), `NativeRPCStub` owns both the `NativeRPCService` instance and its `ServiceDefinition` inside `ServiceHolder` (tree ownership), preventing retain cycles so DSL closures can safely capture `self`.
 
 ### 2. Compile-Time Auto-Registration
 
 - **iOS (Pure SwiftPM + Swift Macros)**:
   - Annotate a `NativeRPCService` subclass with `@RPCServiceRegister("serviceName")`.
-  - `RPCServiceRegisterMacro` (`MemberMacro` + `PeerMacro`) synthesizes `serviceName`, `required init(context:)` (when omitted), a `@used @section("__DATA_CONST,__nrpc_service")` function pointer entry, and a `@_cdecl` getter.
+  - `RPCServiceRegisterMacro` (`MemberMacro` + `MemberAttributeMacro` + `PeerMacro`) synthesizes `serviceName`, `required init(context:)` (when omitted), a `@used @section("__DATA_CONST,__nrpc_service")` function pointer entry, and a `@_cdecl` getter.
   - `NativeRPCServiceCenter.shared.autoScan()` scans loaded 64-bit Mach-O images and registers all discovered services once.
 - **Android (Kotlin + KSP)**:
   - Annotate a `NativeRPCService` subclass with `@RPCServiceRegister("serviceName")` (with optional `connections = [...]`).

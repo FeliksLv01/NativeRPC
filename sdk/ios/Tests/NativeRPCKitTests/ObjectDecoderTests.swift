@@ -18,6 +18,31 @@ final class ObjectDecoderTests: XCTestCase {
         }
     }
 
+    func testPositionalFunctions() async throws {
+        let join = AsyncFunction("join") { (prefix: String, first: Int, last: Int) in
+            MainActor.assertIsolated()
+            return "\(prefix)\(first + last)"
+        }
+        let output = try await join.call(args: ["sum", 1, 2])
+        XCTAssertEqual(output as? String, "sum3")
+        let writer = NativeRPCBinaryWriter()
+        writer.writeString("sum")
+        writer.writeInt32(1)
+        writer.writeInt32(2)
+        let bytes = try await join.callBinary(payload: writer.toData())
+        let data = try XCTUnwrap(bytes)
+        XCTAssertEqual(try NativeRPCBinaryReader.withData(data) { try $0.readString() }, "sum3")
+
+        let noop = Function("noop") { (_: Int, _: String) in }
+        XCTAssertTrue(try noop.call(args: [1, "two"]) is NSNull)
+        let eight = Function("eight") { (a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) in
+            [a, b, c, d, e, f, g, h]
+        }
+        XCTAssertEqual(try eight.call(args: Array(1...8)) as? [Int], Array(1...8))
+        let overflow = Function("overflow") { Int.max }
+        XCTAssertThrowsError(try Data().withUnsafeBytes { try overflow.callBinary(payload: $0) })
+    }
+
     func testSyncAndAsyncMatchJSONDecoder() async throws {
         let data = Data(
             #"{"data":[null,{"count":0,"enabled":true},{"count":1,"enabled":false,"label":null}],"attributes":[{"name":"测试"}]}"#

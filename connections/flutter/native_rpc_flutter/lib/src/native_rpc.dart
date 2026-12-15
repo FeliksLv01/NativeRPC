@@ -13,7 +13,8 @@ abstract final class NativeRPC {
       _subscriptions = {};
 
   /// Calls a native RPC method (`"service.method"`) and casts the result to [T].
-  static Future<T> call<T>(String method, [Map<String, Object?>? params]) async {
+  /// Pass a map for a named parameter object or a list for positional arguments.
+  static Future<T> call<T>(String method, [Object? params]) async {
     final result = await NativeRPCClient.shared.call(method, params);
     return result as T;
   }

@@ -85,9 +85,10 @@ private final class TestBinaryCounterService: NativeRPCService, @unchecked Senda
     private let history: [Double] = (0..<100).map { Double($0) * 1.5 }
 
     @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
+    override func definition() -> ServiceDefinition {
         Events("updated")
-        CallerFunction("add") { [unowned self] (params: TestAddParams) -> Double in
+        Function("callerThread") { String(pthread_mach_thread_np(pthread_self())) }
+        Function("add") { [unowned self] (params: TestAddParams) -> Double in
             self.lock.lock()
             defer { self.lock.unlock() }
             self.count += params.value
@@ -95,7 +96,7 @@ private final class TestBinaryCounterService: NativeRPCService, @unchecked Senda
             return self.count
         }
 
-        CallerFunction("getStats") { [unowned self] () -> TestCounterStats in
+        Function("getStats") { [unowned self] () -> TestCounterStats in
             self.lock.lock()
             let current = self.count
             self.lock.unlock()
@@ -108,7 +109,7 @@ private final class TestBinaryCounterService: NativeRPCService, @unchecked Senda
             )
         }
 
-        CallerFunction("echoBlob") { (params: TestBlobParams) -> TestBlobParams in
+        Function("echoBlob") { (params: TestBlobParams) -> TestBlobParams in
             params
         }
 
@@ -154,6 +155,25 @@ final class NativeRPCBinaryFFITests: XCTestCase {
     override func setUp() {
         super.setUp()
         NativeRPCServiceCenter.shared.register(TestBinaryCounterService.self)
+    }
+
+    @MainActor
+    func testSyncDispatchStaysOnCallingThread() async throws {
+        let runtime = NativeRPCJSRuntime()
+        let scope = try runtime.open(type: .reactNative, syncServices: ["testBinaryCounter"]) { _, _ in }
+        defer { runtime.close(scope) }
+        try await Task.detached {
+            let caller = String(pthread_mach_thread_np(pthread_self()))
+            let frame = runtime.dispatch(
+                scope: scope, frame: #"{"id":"t","method":"testBinaryCounter.callerThread"}"#, synchronous: true
+            )
+            let response = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any]
+            XCTAssertEqual(response?["result"] as? String, caller)
+            let data = try Data().withUnsafeBytes {
+                try NativeRPCFFIRuntime.shared.callBinarySync(scope: scope, service: "testBinaryCounter", method: "callerThread", payload: $0)
+            }
+            XCTAssertEqual(try NativeRPCBinaryReader.withData(data) { try $0.readString() }, caller)
+        }.value
     }
 
     @MainActor
@@ -421,7 +441,7 @@ private extension UnsafeRawBufferPointer {
 }
 
 private final class OtherCounter: NativeRPCService {
-    @ServiceDefinitionBuilder override func definition() -> ServiceDefinitionContainer {
-        CallerFunction("version") { "ok" }
+    @ServiceDefinitionBuilder override func definition() -> ServiceDefinition {
+        Function("version") { "ok" }
     }
 }

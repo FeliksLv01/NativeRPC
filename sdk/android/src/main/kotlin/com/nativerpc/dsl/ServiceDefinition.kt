@@ -101,6 +101,7 @@ class SyncFunctionDefinition<Params : Any, R : Any?>(
         private val gson = Gson()
     }
     
+    internal var positional: PositionalArguments? = null
     @PublishedApi internal var binaryParamsCodec: NativeRPCBinaryCodec<Params>? = null
     @PublishedApi internal var binaryResultCodec: NativeRPCBinaryCodec<R>? = null
 
@@ -119,6 +120,7 @@ class SyncFunctionDefinition<Params : Any, R : Any?>(
     
     @Suppress("UNCHECKED_CAST")
     private fun decodeParams(args: List<Any?>): Params {
+        positional?.let { return it.decode(args) as Params }
         if (paramsClass == VoidParams::class.java) {
             return VoidParams.INSTANCE as Params
         }
@@ -127,13 +129,12 @@ class SyncFunctionDefinition<Params : Any, R : Any?>(
         }
 
         val dict = args.firstOrNull()
-        if (dict == null || dict !is Map<*, *>) {
+        paramsSerializer?.let { return NativeRPCSerialization.decodeValue(dict, it) }
+        if (dict !is Map<*, *>) {
             throw NativeRPCError.invalidParams(
                 "Expected params dictionary, got: ${dict?.javaClass?.simpleName ?: "null"}"
             )
         }
-
-        paramsSerializer?.let { return NativeRPCSerialization.decode(dict, it) }
 
         try {
             val json = gson.toJsonTree(dict)
@@ -148,6 +149,7 @@ class SyncFunctionDefinition<Params : Any, R : Any?>(
             return null
         }
 
+        if (positional != null && result is Number) return result
         resultSerializer?.let { return NativeRPCSerialization.encode(result, it) }
 
         if (result is Number || result is String || result is Boolean) {
@@ -181,6 +183,7 @@ class AsyncFunctionDefinition<Params : Any, R : Any?>(
         private val gson = Gson()
     }
     
+    internal var positional: PositionalArguments? = null
     @PublishedApi internal var binaryParamsCodec: NativeRPCBinaryCodec<Params>? = null
     @PublishedApi internal var binaryResultCodec: NativeRPCBinaryCodec<R>? = null
 
@@ -208,6 +211,7 @@ class AsyncFunctionDefinition<Params : Any, R : Any?>(
     
     @Suppress("UNCHECKED_CAST")
     private fun decodeParams(args: List<Any?>): Params {
+        positional?.let { return it.decode(args) as Params }
         if (paramsClass == VoidParams::class.java) {
             return VoidParams.INSTANCE as Params
         }
@@ -216,13 +220,12 @@ class AsyncFunctionDefinition<Params : Any, R : Any?>(
         }
 
         val dict = args.firstOrNull()
-        if (dict == null || dict !is Map<*, *>) {
+        paramsSerializer?.let { return NativeRPCSerialization.decodeValue(dict, it) }
+        if (dict !is Map<*, *>) {
             throw NativeRPCError.invalidParams(
                 "Expected params dictionary, got: ${dict?.javaClass?.simpleName ?: "null"}"
             )
         }
-
-        paramsSerializer?.let { return NativeRPCSerialization.decode(dict, it) }
 
         // JSON Map 已完成解码，避免 Gson round-trip 丢失显式 null。
         if (paramsClass == Map::class.java) return dict as Params
@@ -240,6 +243,7 @@ class AsyncFunctionDefinition<Params : Any, R : Any?>(
             return null
         }
 
+        if (positional != null && result is Number) return result
         resultSerializer?.let { return NativeRPCSerialization.encode(result, it) }
 
         if (result is Number || result is String || result is Boolean) {
@@ -251,10 +255,6 @@ class AsyncFunctionDefinition<Params : Any, R : Any?>(
         return gson.fromJson(json, Map::class.java)
     }
 }
-
-data class ServiceNameDefinition(
-    val name: String
-) : ServiceDefinitionElement
 
 data class ConstantDefinition(
     val name: String,
@@ -276,7 +276,10 @@ data class LifecycleDefinition(
     val body: () -> Unit
 ) : ServiceDefinitionElement
 
-class ServiceDefinitionContainer {
+@Deprecated("Use ServiceDefinition", ReplaceWith("ServiceDefinition", "com.nativerpc.dsl.ServiceDefinition"))
+typealias ServiceDefinitionContainer = ServiceDefinition
+
+class ServiceDefinition {
     
     var serviceName: String = ""
         private set
@@ -295,9 +298,6 @@ class ServiceDefinitionContainer {
 
     fun register(element: ServiceDefinitionElement) {
         when (element) {
-            is ServiceNameDefinition -> {
-                serviceName = element.name
-            }
             is SyncFunction -> {
                 syncFunctions[element.name] = element
             }

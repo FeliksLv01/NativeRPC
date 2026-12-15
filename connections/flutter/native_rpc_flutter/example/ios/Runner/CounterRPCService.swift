@@ -9,46 +9,33 @@ final class CounterRPCService: NativeRPCService, @unchecked Sendable {
     override class var serviceName: String { "counter" }
     #endif
 
-    private var count: Int = 0
+    private let lock = NSLock()
+    private var value = 0
+    private var count: Int { lock.withLock { value } }
 
+    private func update(_ transform: (Int) -> Int) -> Int {
+        let next = lock.withLock {
+            value = transform(value)
+            return value
+        }
+        emit("countChanged", data: ["count": next])
+        return next
+    }
+
+    #if targetEnvironment(simulator)
     @ServiceDefinitionBuilder
-    override func definition() -> ServiceDefinitionContainer {
-        CallerFunction("getVersion") { "1" }
+    #endif
+    override func definition() -> ServiceDefinition {
+        Function("getVersion") { "1" }
+        Function("sum") { (a: Int32, b: Int32) in Int64(a) + Int64(b) }
         Constant("initialValue", 0)
 
-        Function("getValue") { () -> Int in
-            self.count
-        }
-
-        Function("increment") { () -> Int64 in
-            self.count += 1
-            self.emit("countChanged", data: ["count": self.count])
-            return Int64(self.count)
-        }
-
-        Function("decrement") { () -> Int in
-            self.count -= 1
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-
-        Function("add") { (params: AddParams) -> Int in
-            self.count += params.value
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-
-        Function("addTwo") { (params: AddTwoParams) -> Int in
-            self.count += params.a + params.b
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
-
-        Function("reset") { () -> Int in
-            self.count = 0
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
-        }
+        Function("getValue") { self.count }
+        Function("increment") { Int64(self.update { $0 + 1 }) }
+        Function("decrement") { self.update { $0 - 1 } }
+        Function("add") { (params: AddParams) in self.update { $0 + params.value } }
+        Function("addTwo") { (params: AddTwoParams) in self.update { $0 + params.a + params.b } }
+        Function("reset") { self.update { _ in 0 } }
 
         AsyncFunction("getValueDelayed") { (params: GetValueDelayedParams) async throws -> Int in
             try await Task.sleep(nanoseconds: UInt64(max(0, params.delayMs)) * 1_000_000)
@@ -61,9 +48,7 @@ final class CounterRPCService: NativeRPCService, @unchecked Sendable {
 
         AsyncFunction("addDelayed") { (params: AddDelayedParams) async throws -> Int in
             try await Task.sleep(nanoseconds: UInt64(max(0, params.delayMs)) * 1_000_000)
-            self.count += params.value
-            self.emit("countChanged", data: ["count": self.count])
-            return self.count
+            return self.update { $0 + params.value }
         }
 
         AsyncFunction("divideBy") { (params: DivideByParams) async throws -> Int in

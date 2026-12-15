@@ -14,7 +14,10 @@ private struct SendableAnyBox: @unchecked Sendable {
     let value: Any?
 }
 
-// MARK: - Service Definition Container
+// MARK: - Service Definition
+
+@available(*, deprecated, renamed: "ServiceDefinition")
+public typealias ServiceDefinitionContainer = ServiceDefinition
 
 /// Runtime container that stores all definitions for a service.
 ///
@@ -22,12 +25,12 @@ private struct SendableAnyBox: @unchecked Sendable {
 /// service instance is created and then shared across async RPC handling paths.
 /// Framework code must treat it as read-only after publication, except during
 /// connection teardown.
-public final class ServiceDefinitionContainer: @unchecked Sendable {
+public final class ServiceDefinition: @unchecked Sendable {
     
     /// The service name
     public private(set) var serviceName: String = ""
     
-    /// Set the service name (used for auto-inference when Name() is not called)
+    /// Set the service name from the registered service type.
     public func setServiceName(_ name: String) {
         serviceName = name
     }
@@ -66,9 +69,6 @@ public final class ServiceDefinitionContainer: @unchecked Sendable {
     /// Register a definition element
     public func register(_ element: AnyServiceDefinitionElement) {
         switch element {
-        case let nameDef as ServiceNameDefinition:
-            serviceName = nameDef.name
-            
         case let syncFunc as AnySyncFunction:
             syncFunctions[syncFunc.name] = syncFunc
             
@@ -142,8 +142,7 @@ public final class ServiceDefinitionContainer: @unchecked Sendable {
     
     /// Call a method (async wrapper for both sync and async)
     ///
-    /// - Sync functions: Run on main thread by default (for UI safety), unless `.runInBackground()` is called
-    /// - Async functions: Run on main thread if `.runOnMain()` is called, otherwise on caller's context
+    /// Function runs inline. AsyncFunction runs on MainActor, BackgroundAsyncFunction without actor isolation.
     public func call(method: String, args: [Any]) async throws -> Any? {
         if let asyncFunction = asyncFunctions[method] {
             return try await asyncFunction.call(args: args)
@@ -332,7 +331,7 @@ public struct ServiceDefinitionBuilder {
         component
     }
     
-    public static func buildFinalResult(_ component: [AnyServiceDefinitionElement]) -> ServiceDefinitionContainer {
-        ServiceDefinitionContainer(elements: component)
+    public static func buildFinalResult(_ component: [AnyServiceDefinitionElement]) -> ServiceDefinition {
+        ServiceDefinition(elements: component)
     }
 }

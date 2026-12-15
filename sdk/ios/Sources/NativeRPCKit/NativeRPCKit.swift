@@ -24,9 +24,9 @@
 //                               NativeRPCLoggingInterceptor
 
 // DSL/
-// - ServiceDefinition.swift: AnyDefinition, AnyServiceDefinitionElement, AnySyncFunction, AnyAsyncFunction, SyncFunctionDefinition, AsyncFunctionDefinition, ConstantDefinition, ServiceNameDefinition, EventsDefinition, EventObservingType, EventObservingDefinition, LifecycleType, LifecycleDefinition
-// - ServiceDefinitionBuilder.swift: ServiceDefinitionContainer, ServiceDefinitionBuilder
-// - DSLFactories.swift: Name(), Constant(), Function(), AsyncFunction(), BackgroundAsyncFunction(), Events(), OnStartObserving(), OnStopObserving(), OnCreate(), OnDestroy(), OnAppEntersForeground(), OnAppEntersBackground()
+// - ServiceDefinition.swift: AnyDefinition, AnyServiceDefinitionElement, AnySyncFunction, AnyAsyncFunction, SyncFunctionDefinition, AsyncFunctionDefinition, ConstantDefinition, EventsDefinition, EventObservingType, EventObservingDefinition, LifecycleType, LifecycleDefinition
+// - ServiceDefinitionBuilder.swift: ServiceDefinition, ServiceDefinitionBuilder
+// - DSLFactories.swift: Constant(), Function(), AsyncFunction(), BackgroundAsyncFunction(), Events(), OnStartObserving(), OnStopObserving(), OnCreate(), OnDestroy(), OnAppEntersForeground(), OnAppEntersBackground()
 // - RPCServiceRegister.swift: RPCServiceRegister
 
 // Codable/

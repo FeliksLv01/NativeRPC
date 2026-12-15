@@ -10,7 +10,9 @@ object NativeRPCSerialization {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** 解码错误统一转换为 RPC 参数错误，不进入业务实现。 */
-    fun <T> decode(params: Map<*, *>, serializer: KSerializer<T>): T {
+    fun <T> decode(params: Map<*, *>, serializer: KSerializer<T>): T = decodeValue(params, serializer)
+
+    internal fun <T> decodeValue(params: Any?, serializer: KSerializer<T>): T {
         try {
             return json.decodeFromJsonElement(serializer, toJson(params))
         } catch (error: SerializationException) {

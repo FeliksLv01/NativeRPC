@@ -3,13 +3,10 @@ package com.nativerpc.native_rpc_example
 import com.nativerpc.core.NativeRPCError
 import com.nativerpc.core.NativeRPCService
 import com.nativerpc.core.RPCServiceRegister
-import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.LONG
-import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.STRING
-import com.nativerpc.dsl.NativeRPCBinaryCodec.Companion.UNIT
 import com.nativerpc.dsl.serviceDefinition
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.serializer
+import java.util.concurrent.atomic.AtomicInteger
 
 @Serializable
 data class AddParams(val value: Int)
@@ -37,82 +34,65 @@ data class RemoteValueResult(val remoteValue: Int, val timestamp: Long)
  */
 @RPCServiceRegister("counter")
 class CounterService : NativeRPCService() {
-    private var count: Int = 0
+    private val count = AtomicInteger()
+
+    private fun changed(value: Int): Int {
+        emit("countChanged", mapOf("count" to value))
+        return value
+    }
 
     override fun definition() = serviceDefinition {
-        CallerFunction<String>("getVersion", resultSerializer = serializer<String>(), binaryParamsCodec = UNIT, binaryResultCodec = STRING) { "1" }
+        Function("getVersion") { "1" }
+        Function("sum") { a: Int, b: Int -> a.toLong() + b }
         Constant("initialValue") { 0 }
         Constant("maxValue") { 1000 }
 
-        Function<Int>("getValue") {
-            count
+        Function("getValue") { count.get() }
+        Function("increment") { changed(count.incrementAndGet()).toLong() }
+        Function("decrement") { changed(count.decrementAndGet()) }
+        Function("add") { params: AddParams -> changed(count.addAndGet(params.value)) }
+        Function("reset") {
+            count.set(0)
+            changed(0)
+        }
+        Function("setValue") { params: SetValueParams ->
+            count.set(params.value)
+            changed(params.value)
         }
 
-        Function<Long>("increment", binaryParamsCodec = UNIT, binaryResultCodec = LONG) {
-            count++
-            emit("countChanged", mapOf("count" to count))
-            count.toLong()
-        }
-
-        Function<Int>("decrement") {
-            count--
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-
-        Function<AddParams, Int>("add") { params ->
-            count += params.value
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-
-        Function<Int>("reset") {
-            count = 0
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-
-        Function<SetValueParams, Int>("setValue") { params ->
-            count = params.value
-            emit("countChanged", mapOf("count" to count))
-            count
-        }
-
-        AsyncFunction<GetValueDelayedParams, Int>("getValueDelayed") { params ->
+        AsyncFunction("getValueDelayed") { params: GetValueDelayedParams ->
             delay(params.delayMs.coerceAtLeast(0))
-            count
+            count.get()
         }
 
-        AsyncFunction<Int>("getValueOnMain") {
-            count
+        AsyncFunction("getValueOnMain") {
+            count.get()
         }
 
-        AsyncFunction<AddDelayedParams, Int>("addDelayed") { params ->
+        AsyncFunction("addDelayed") { params: AddDelayedParams ->
             delay(params.delayMs.coerceAtLeast(0))
-            count += params.value
-            emit("countChanged", mapOf("count" to count))
-            count
+            changed(count.addAndGet(params.value))
         }
 
-        AsyncFunction<DivideByParams, Int>("divideBy") { params ->
+        AsyncFunction("divideBy") { params: DivideByParams ->
             if (params.divisor == 0) {
                 throw NativeRPCError.invalidParams("Cannot divide by zero")
             }
             delay(100)
-            count / params.divisor
+            count.get() / params.divisor
         }
 
-        AsyncFunction<RemoteValueResult>("fetchRemoteValue") {
+        AsyncFunction("fetchRemoteValue") {
             delay(500)
             RemoteValueResult(
-                remoteValue = count * 2,
+                remoteValue = count.get() * 2,
                 timestamp = System.currentTimeMillis(),
             )
         }
 
-        AsyncFunction<MultiplyAsyncParams, Int>("multiplyAsync") { params ->
+        AsyncFunction("multiplyAsync") { params: MultiplyAsyncParams ->
             delay(300)
-            count * params.multiplier
+            count.get() * params.multiplier
         }
 
         Events("countChanged")

@@ -4,6 +4,8 @@ import com.nativerpc.core.NativeRPCError
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.reflect.KType
+import kotlin.reflect.typeOf
 
 class NativeRPCBinaryReader(bytes: ByteArray) {
     private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -87,6 +89,24 @@ interface NativeRPCBinaryCodec<T> {
         val STRING = of(NativeRPCBinaryReader::readString, NativeRPCBinaryWriter::writeString)
         val BYTES = of(NativeRPCBinaryReader::readBytes, NativeRPCBinaryWriter::writeBytes)
         val DOUBLE_LIST = of(NativeRPCBinaryReader::readDoubleList, NativeRPCBinaryWriter::writeDoubleList)
+
+        // Match the complete type so List<Int> can never be treated as List<Double>.
+        @PublishedApi
+        internal val builtins: Map<KType, NativeRPCBinaryCodec<*>> = mapOf(
+            typeOf<Unit>() to UNIT,
+            typeOf<Boolean>() to BOOLEAN,
+            typeOf<Int>() to INT,
+            typeOf<Long>() to LONG,
+            typeOf<Double>() to DOUBLE,
+            typeOf<String>() to STRING,
+            typeOf<ByteArray>() to BYTES,
+            typeOf<List<Double>>() to DOUBLE_LIST,
+        )
+
+        @PublishedApi
+        @Suppress("UNCHECKED_CAST")
+        internal inline fun <reified T> inferred(): NativeRPCBinaryCodec<T>? =
+            builtins[typeOf<T>()] as NativeRPCBinaryCodec<T>?
 
         fun <T> listOf(elementCodec: NativeRPCBinaryCodec<T>): NativeRPCBinaryCodec<List<T>> = of({
             val count = readCount()

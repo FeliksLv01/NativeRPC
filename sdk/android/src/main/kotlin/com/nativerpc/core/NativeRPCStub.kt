@@ -168,7 +168,7 @@ class NativeRPCStub(
         try {
             if (request.method !in allowedMethods) throw NativeRPCError.methodNotFound(request.method)
             val service = services[serviceName] ?: throw NativeRPCError.serviceNotFound(serviceName)
-            val function = service.definitionContainer.callerFunctions()[methodName]
+            val function = service.definitionContainer.callerFunction(methodName)
                 ?: throw NativeRPCError.methodNotFound(request.method)
             val args = paramsToArgs(request.params)
             if (args.size != function.argumentsCount) throw NativeRPCError.invalidParams("Wrong argument count")

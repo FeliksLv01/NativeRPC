@@ -3,7 +3,7 @@ import XCTest
 
 private final class OrderedService: NativeRPCService {
     var changes = [String]()
-    @ServiceDefinitionBuilder override func definition() -> ServiceDefinitionContainer {
+    @ServiceDefinitionBuilder override func definition() -> ServiceDefinition {
         Events("ping")
         OnStartObserving("ping") { self.changes.append("start") }
         OnStopObserving("ping") { self.changes.append("stop") }

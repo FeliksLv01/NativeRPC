@@ -6,7 +6,7 @@
 import Foundation
 
 // Note: This file depends on:
-// - ServiceDefinitionBuilder.swift (ServiceDefinitionBuilder, ServiceDefinitionContainer)
+// - ServiceDefinitionBuilder.swift (ServiceDefinitionBuilder, ServiceDefinition)
 // - ServiceDefinition.swift (LifecycleType, etc.)
 // - NativeRPCMessage.swift (NativeRPCEvent)
 // - NativeRPCError.swift (NativeRPCError)
@@ -20,7 +20,7 @@ public protocol NativeRPCServiceProtocol: AnyObject {
     /// Build the service definition using DSL
     @ServiceDefinitionBuilder
     @MainActor
-    func definition() -> ServiceDefinitionContainer
+    func definition() -> ServiceDefinition
 }
 
 // MARK: - NativeRPCService Base Class
@@ -43,8 +43,8 @@ public protocol NativeRPCServiceProtocol: AnyObject {
 /// @RPCServiceRegister("myService")
 /// class MyService: NativeRPCService {
 ///     @ServiceDefinitionBuilder
-///     override func definition() -> ServiceDefinitionContainer {
-///         Function("getUserId") { () -> String? in
+///     override func definition() -> ServiceDefinition {
+///         AsyncFunction("getUserId") { () -> String? in
 ///             self.context.get("userId")  // no [weak self] needed
 ///         }
 ///         
@@ -102,12 +102,12 @@ open class NativeRPCService: NativeRPCServiceProtocol {
     
     /// Override this method to define your service using the DSL.
     ///
-    /// The returned `ServiceDefinitionContainer` is held externally by the stub,
+    /// The returned `ServiceDefinition` is held externally by the stub,
     /// not by this service instance. This means closures can safely capture `self`
     /// without `[weak self]` — there is no retain cycle.
     @ServiceDefinitionBuilder
     @MainActor
-    open func definition() -> ServiceDefinitionContainer {
+    open func definition() -> ServiceDefinition {
         // Empty definition - subclasses should override
     }
     

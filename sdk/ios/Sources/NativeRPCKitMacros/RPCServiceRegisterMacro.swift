@@ -3,7 +3,34 @@ import SwiftSyntax
 import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
-public struct RPCServiceRegisterMacro: MemberMacro, PeerMacro {
+public struct RPCServiceRegisterMacro: MemberMacro, MemberAttributeMacro, PeerMacro {
+
+    public static func expansion(
+        of node: AttributeSyntax,
+        attachedTo declaration: some DeclGroupSyntax,
+        providingAttributesFor member: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [AttributeSyntax] {
+        guard let method = member.as(FunctionDeclSyntax.self),
+              method.name.text == "definition",
+              method.signature.parameterClause.parameters.isEmpty,
+              let resultType = method.signature.returnClause?.type.trimmedDescription.split(separator: ".").last,
+              resultType == "ServiceDefinition" || resultType == "ServiceDefinitionContainer",
+              let body = method.body,
+              // Leave prebuilt containers and generated binding forwarders unchanged.
+              body.statements.contains(where: { statement in
+                  guard let call = statement.item.as(FunctionCallExprSyntax.self) else { return false }
+                  return [
+                      "Function", "CallerFunction", "AsyncFunction", "BackgroundAsyncFunction",
+                      "Constant", "Events", "OnCreate", "OnDestroy", "OnStartObserving", "OnStopObserving",
+                      "OnAppEntersBackground", "OnAppEntersForeground"
+                  ].contains(call.calledExpression.trimmedDescription)
+              }),
+              !method.attributes.contains(where: {
+                  $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "ServiceDefinitionBuilder"
+              }) else { return [] }
+        return ["@ServiceDefinitionBuilder"]
+    }
 
     // MARK: - MemberMacro
 
@@ -99,14 +126,13 @@ public struct RPCServiceRegisterMacro: MemberMacro, PeerMacro {
         }
 
         guard case .argumentList(let arguments) = node.arguments,
-              let firstArg = arguments.first,
-              let stringLiteral = firstArg.expression.as(StringLiteralExprSyntax.self),
-              stringLiteral.segments.count == 1,
-              let segment = stringLiteral.segments.first?.as(StringSegmentSyntax.self),
-              !segment.content.text.isEmpty else {
+              let first = arguments.first,
+              let literal = first.expression.as(StringLiteralExprSyntax.self),
+              literal.segments.count == 1,
+              let segment = literal.segments.first?.as(StringSegmentSyntax.self),
+              segment.content.text.contains(where: { !$0.isWhitespace }) else {
             throw RPCServiceRegisterMacroError.missingServiceName
         }
-
         return (classDecl, segment.content.text)
     }
 
@@ -153,7 +179,7 @@ enum RPCServiceRegisterMacroError: Error, CustomStringConvertible {
         case .missingNativeRPCServiceConformance:
             return "@RPCServiceRegister requires the class to inherit from NativeRPCService or conform to NativeRPCServiceRegistrable."
         case .missingServiceName:
-            return "@RPCServiceRegister requires a service name argument, e.g. @RPCServiceRegister(\"counter\")."
+            return "@RPCServiceRegister requires a non-blank service name string literal."
         }
     }
 }

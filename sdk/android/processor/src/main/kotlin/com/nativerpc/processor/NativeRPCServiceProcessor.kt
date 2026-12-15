@@ -95,10 +95,10 @@ private class NativeRPCServiceProcessor(
         } ?: return null
         val serviceName = annotation.argumentValue<String>("value")
             ?: annotation.argumentValue<String>("serviceName")
-            ?: run {
-                logger.error("@RPCServiceRegister requires serviceName", this)
-                return null
-            }
+        if (serviceName.isNullOrBlank()) {
+            logger.error("@RPCServiceRegister requires a non-blank service name", this)
+            return null
+        }
         val supportedConnectionTypes = annotation.argumentValue<List<Any?>>("connections")
             ?: annotation.argumentValue<List<Any?>>("supportedConnectionTypes")
             ?: emptyList()
@@ -322,6 +322,7 @@ private class NativeRPCServiceProcessor(
             append('"')
             this@kotlinStringLiteral.forEach { char ->
                 when (char) {
+                    '$' -> append("\\$")
                     '\\' -> append("\\\\")
                     '"' -> append("\\\"")
                     '\n' -> append("\\n")

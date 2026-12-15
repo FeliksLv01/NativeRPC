@@ -5,6 +5,18 @@ import 'package:native_rpc_flutter/native_rpc_flutter.dart';
 
 void main() {
   group('NativeRPCBinaryCodec', () {
+    test('rejects overflowing positional integers before writing bytes', () {
+      final writer = NativeRPCBinaryWriter();
+      expect(() => writer.writeInt32(0x80000000), throwsRangeError);
+      expect(() => writer.writeInt32(-0x80000001), throwsRangeError);
+      expect(writer.toBytes(), isEmpty);
+      writer.writeInt32(-0x80000000);
+      writer.writeInt32(0x7fffffff);
+      final reader = NativeRPCBinaryReader(writer.toBytes());
+      expect(reader.readInt32(), -0x80000000);
+      expect(reader.readInt32(), 0x7fffffff);
+    });
+
     test('roundtrips all primitives, UTF-8 strings, optionals, and lists', () {
       final writer = NativeRPCBinaryWriter(16);
       writer.writeBool(true);

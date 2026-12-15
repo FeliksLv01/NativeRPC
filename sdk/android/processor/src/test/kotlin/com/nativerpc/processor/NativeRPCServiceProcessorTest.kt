@@ -86,6 +86,41 @@ class NativeRPCServiceProcessorTest {
     }
 
     @Test
+    fun registryUsesAnnotationIdentifierAndServiceFactory() {
+        val result = runProcessor(
+            """
+            package com.example
+            import com.nativerpc.core.*
+
+            @RPCServiceRegister("counter", connections = [NativeRPCConnectionType.FLUTTER])
+            class RenamedService : NativeRPCService()
+            """.trimIndent(), compileGenerated = true,
+        )
+        assertTrue(result.errors.toString(), result.errors.isEmpty())
+        val registry = result.generatedRegistry!!
+        assertTrue(registry.contains("serviceName = \"counter\""))
+        assertTrue(registry.contains("com.example.RenamedService()"))
+        assertTrue(registry.contains("setOf(NativeRPCConnectionType.FLUTTER)"))
+        assertEquals(result.compileOutput, ExitCode.OK, result.compileExitCode)
+    }
+
+    @Test
+    fun blankServiceIdentifierFailsAtCompileTime() {
+        val result = runProcessor(
+            """
+            package com.example
+            import com.nativerpc.core.*
+
+            @RPCServiceRegister("   ")
+            class Counter : NativeRPCService()
+            """.trimIndent(),
+        )
+        assertEquals(KotlinSymbolProcessing.ExitCode.PROCESSING_ERROR, result.kspExitCode)
+        assertTrue(result.errors.single().contains("non-blank service name"))
+        assertNull(result.generatedRegistry)
+    }
+
+    @Test
     fun nonNullContextOnlyFailsWithAccurateDiagnostic() {
         val result = runProcessor(
             """
